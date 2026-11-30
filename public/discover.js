@@ -336,6 +336,14 @@ export const MAX_AUTOMATIC_SOURCE_ATTEMPTS = 3;
 // preparations per minute; the viewer can ask for more after that.
 export const MAX_AUDIO_RECOVERY_ATTEMPTS = 5;
 export const MORE_AUDIO_RECOVERY_ATTEMPTS = 4;
+// Foreground recovery may prepare alternatives, but never queues a batch of
+// uncached torrents. Each explicit retry can extend this separate allowance.
+export const MAX_UNCACHED_RECOVERY_ATTEMPTS = 2;
+export function uncachedRecoverySourceOrder(list,context={},type=context?.current?.type||'movie',sizeProfile='balanced',requireCompatibleAudio=false){
+  const requested=new Set(context.recoveryUncachedTried||[]);
+  const candidates=sourcesForAudioRequirement((Array.isArray(list)?list:[]).filter(source=>source.cached===false&&!requested.has(sourceRecoveryKey(source))),requireCompatibleAudio);
+  return strictAudioCandidates(recoverySourceOrder(candidates,context,type,sizeProfile),requireCompatibleAudio,Infinity);
+}
 export function recoverySourceOrder(list, context = {}, type = context?.current?.type || 'movie', sizeProfile = 'balanced') {
   const attempted=new Set([...(Array.isArray(context?.recoveryTried)?context.recoveryTried:[]),...(Array.isArray(context?.recoverySkipped)?context.recoverySkipped:[])]),currentKey=sourceRecoveryKey(context?.sourceInfo);if(currentKey)attempted.add(currentKey);
   let remaining=(Array.isArray(list)?list:[]).filter(source=>{const key=sourceRecoveryKey(source);return key&&!attempted.has(key)&&source.audioRisk!==true&&source.videoRisk!==true&&source.browserUnsupported!==true&&sourceAudioConfidence(source)>0&&sourceLanguagePreference(source)>0;});
@@ -570,7 +578,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         result=await request('/api/discover/status?'+new URLSearchParams({source:source.id,file:selected.id}),{},waitForPreparation?30000:AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS);continue;
       }
       if(result.state!=='preparing'){const error=new Error(result.message||'This source is unavailable.');if(!waitForPreparation)error.code='CACHED_SOURCE_NOT_READY';throw error;}
-      onProgress?.(onlyCached?'Waiting for the cached file to become ready…':'TorBox is preparing this torrent. This can take several minutes…');
+      onProgress?.(onlyCached?'Waiting for the cached file to become ready…':typeof result.progress==='number'&&Number.isFinite(result.progress)&&result.progress>=0&&result.progress<=1?'TorBox is preparing this version · '+Math.round(result.progress*100)+'%':'TorBox is preparing this version. This can take several minutes…');
       // Cached additions can take a moment to appear in mylist. Poll inside the
       // same candidate budget instead of discarding a ready copy immediately.
       try{await abortableDelay(Math.min(waitForPreparation?3500:400,Math.max(1,deadline-Date.now())),boundedSignal);}
@@ -998,36 +1006,73 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     return playPreparedNext(prepared);
   }
 
-  async function recoverPlayback(context,{signal,manual=false}={}){
-    if(!active||!context?.current)return false;
+  async function recoverPlayback(context,{signal,manual=false,onProgress}={}){
+    if(!active||guestMode||!context?.current||signal?.aborted)return false;
+    context.recoveryError='';context.recoveryRemaining=0;
     try{
       const bounded=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(25000)]);
       const registered=await registeredSources(context.current,bounded,{complete:true});
+      if(bounded.aborted||!active)return false;
       const failedKey=sourceRecoveryKey(context.sourceInfo),attempted=new Set(Array.isArray(context.recoveryTried)?context.recoveryTried:[]);if(failedKey)attempted.add(failedKey);context.recoveryTried=[...attempted];
       const skipped=new Set(Array.isArray(context.recoverySkipped)?context.recoverySkipped:[]);
-      // With a native decoded-audio counter the next version is verified by
-      // its sound, so unknown audio is a real candidate, not a rejection.
-      const requireCompatibleAudio=!audioDecodeObservable;
-      const cached=sourcesForAudioRequirement(registered.sources.filter(source=>source.cached===true),requireCompatibleAudio);
-      const profile=getSettings().sourceSizeProfile,maxAttempts=manual?attempted.size+MAX_AUTOMATIC_SOURCE_ATTEMPTS:recoveryAttemptLimit(context,audioDecodeObservable);
-      const eligible=strictAudioCandidates(recoverySourceOrder(cached,context,context.current.type,profile),requireCompatibleAudio,Infinity);
-      const candidates=strictAudioCandidates(boundedRecoverySourceOrder(cached,context,context.current.type,profile,maxAttempts),requireCompatibleAudio).slice(0,3),budgetSignal=AbortSignal.any([bounded,AbortSignal.timeout(AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS)]);
-      context.recoveryRemaining=eligible.length;
+      const requireCompatibleAudio=!audioDecodeObservable,profile=getSettings().sourceSizeProfile;
+      const cached=sourcesForAudioRequirement(registered.sources.filter(source=>source.cached===true&&source.cachedBrowserPlayable!==false),requireCompatibleAudio);
+      const maxAttempts=manual?attempted.size+MAX_AUTOMATIC_SOURCE_ATTEMPTS:recoveryAttemptLimit(context,audioDecodeObservable);
+      const uncached=()=>uncachedRecoverySourceOrder(registered.sources,context,context.current.type,profile,requireCompatibleAudio);
+      const remaining=()=>strictAudioCandidates(recoverySourceOrder(cached,context,context.current.type,profile),requireCompatibleAudio,Infinity).length+uncached().length;
+      context.recoveryRemaining=remaining();
+      // Account/availability errors are not evidence that a torrent needs
+      // downloading. Do not enqueue anything on an unknown cache response.
+      if(blockedCacheChecks.has(registered.cacheErrorCode)||registered.cacheAvailability==='unknown'){
+        context.recoveryError=registered.cacheErrorCode||'CACHE_CHECK_FAILED';return false;
+      }
+      const candidates=strictAudioCandidates(boundedRecoverySourceOrder(cached,context,context.current.type,profile,maxAttempts),requireCompatibleAudio).slice(0,3);
+      const budgetSignal=AbortSignal.any([bounded,AbortSignal.timeout(AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS)]);
+      const open=async(best,result)=>{
+        if(signal?.aborted||!active)return false;
+        const key=sourceRecoveryKey(best);if(key)attempted.add(key);
+        context.recoveryTried=[...attempted];context.recoveryRemaining=remaining();
+        const nextContext={...context,...buildContext({name:context.title,poster:context.poster,episodes:[]},context.current,context.episodeName||'',context.resolution||'auto',best),forceStartOver:false,rewindOnResumeSeconds:0,queue:context.queue||[],recoveryTried:[...attempted],recoverySkipped:[...skipped]};
+        return await play(result.file,nextContext);
+      };
+      const skip=best=>{const key=sourceRecoveryKey(best);if(key)skipped.add(key);context.recoverySkipped=[...skipped];context.recoveryRemaining=remaining();};
       for(const best of candidates){
         if(budgetSignal.aborted)break;
-        const candidateKey=sourceRecoveryKey(best);
         try{
-          const result=await readyFile(best,{signal:budgetSignal,unattended:true,requireCompatibleAudio,waitForPreparation:false});
+          const result=await readyFile(best,{signal:budgetSignal,unattended:true,requireCompatibleAudio,waitForPreparation:false,onlyCached:true});
+          if(await open(best,result))return true;
           if(signal?.aborted||!active)return false;
-          if(candidateKey)attempted.add(candidateKey);context.recoveryTried=[...attempted];context.recoveryRemaining=Math.max(0,eligible.length-1);
-          const nextContext={...context,...buildContext({name:context.title,poster:context.poster,episodes:[]},context.current,context.episodeName||'',context.resolution||'auto',best),forceStartOver:false,rewindOnResumeSeconds:0,queue:context.queue||[],recoveryTried:[...attempted],recoverySkipped:[...skipped]};
-          const moved=await play(result.file,nextContext);if(moved)return true;
         }catch(error){
-          if(candidateKey){skipped.add(candidateKey);context.recoverySkipped=[...skipped];context.recoveryRemaining=Math.max(0,context.recoveryRemaining-1);}
-          if(budgetSignal.aborted)break;if(!isAutomaticCandidateFailure(error)){context.recoveryError=String(error?.code||'');break;}
+          if(signal?.aborted||!active)return false;
+          skip(best);
+          if(budgetSignal.aborted)break;
+          if(!isAutomaticCandidateFailure(error)){context.recoveryError=String(error?.code||'RECOVERY_FAILED');return false;}
         }
       }
-    }catch{}
+      if(bounded.aborted||signal?.aborted||!active)return false;
+      // Cached sources were preferred, but exhausted or outside the bounded
+      // cached-check budget. Prepare ONE new alternative for active playback,
+      // preserving the original position and the exact catalog/file checks.
+      const tried=new Set(context.recoveryUncachedTried||[]);
+      const allowance=manual?tried.size+1:Math.max(MAX_UNCACHED_RECOVERY_ATTEMPTS,Number(context.recoveryUncachedAllowance)||0);
+      const best=tried.size<allowance?uncached()[0]:null;
+      if(!best)return false;
+      const key=sourceRecoveryKey(best);if(key)tried.add(key);context.recoveryUncachedTried=[...tried];
+      context.recoveryRemaining=remaining();
+      const started=Date.now(),preparationSignal=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(330000)]);
+      let stage='Preparing another version in TorBox…';
+      const report=()=>{if(active&&!preparationSignal.aborted)onProgress?.(stage+' · '+Math.floor((Date.now()-started)/1000)+'s');};
+      report();const timer=setInterval(report,1000);
+      try{
+        const result=await readyFile(best,{signal:preparationSignal,unattended:true,requireCompatibleAudio,waitForPreparation:true,onlyCached:false,preparationTimeoutMs:300000,initialTimeoutMs:60000,onProgress:message=>{stage=message;report();}});
+        return await open(best,result);
+      }catch(error){
+        if(signal?.aborted||!active)return false;
+        skip(best);
+        context.recoveryError=error?.code==='CACHED_SOURCE_NOT_READY'||['TimeoutError','AbortError'].includes(error?.name)||/still preparing/i.test(error?.message||'')?'PREPARATION_PENDING':error?.code||'RECOVERY_FAILED';
+        return false;
+      }finally{clearInterval(timer);}
+    }catch(error){if(!signal?.aborted)context.recoveryError=String(error?.code||'RECOVERY_FAILED');}
     return false;
   }
 

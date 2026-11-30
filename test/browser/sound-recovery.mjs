@@ -15,7 +15,7 @@ let browser;
 before(async () => { browser = await chromium.launch({ headless: true, ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE } : {}), args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'], ignoreDefaultArgs: ['--mute-audio'] }); });
 after(async () => { await browser?.close(); });
 
-async function setup(t, versions) {
+async function setup(t, versions, {allowUncached=false}={}) {
   const fixture = await startFixture(Number(process.env.SOUND_TEST_PORT) || 4235);
   const context = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   const page = await context.newPage(), errors = [], prepares = [], slowDowns = [], played = [];
@@ -25,7 +25,20 @@ async function setup(t, versions) {
     const item = items.find(row => row.hash === hash);
     return [hash, { cached: item?.cached===true, files: item?.cached===true ? [{ name: item.files[0].short_name, size: item.files[0].size, mime: item.files[0].mimetype }] : [] }];
   }));
-  fixture.provider.request = async (_path, params) => params?.id ? items.find(item => item.id === Number(params.id)) : items;
+  const queued=new Set(),polls=new Map();
+  fixture.provider.request = async (_path, params) => {
+    const available=allowUncached?items.filter(item=>item.cached||queued.has(item.id)):items;
+    if(!params?.id)return available;
+    const item=available.find(row=>row.id===Number(params.id));
+    if(!item||!queued.has(item.id))return item;
+    const count=(polls.get(item.id)||0)+1;polls.set(item.id,count);
+    return count<2?{...item,download_finished:false,download_present:false,progress:.45}:item;
+  };
+  if(allowUncached)fixture.discovery.gateway.create=async(hash,onlyCached)=>{
+    assert.equal(onlyCached,false,'foreground fallback must allow an actual download');
+    const item=items.find(row=>row.hash===hash);assert.ok(item&&!item.cached&&!queued.has(item.id));
+    queued.add(item.id);fixture.control.creates++;return item.id;
+  };
   fixture.provider.resolveForRelay = async id => {
     const item = items[Number(id.split(':')[1]) - 1]; played.push(item.files[0].short_name);
     return { file: { id, title: item.files[0].short_name, mime: item.files[0].mimetype, state: 'Ready to watch' }, upstreamUrl: `https://store.tb-cdn.io/${item.kind}?token=fixture-master-key` };
@@ -50,8 +63,8 @@ async function setup(t, versions) {
     t.diagnostic(JSON.stringify({ played, prepares: prepares.length, playbackCalls: fixture.control.playbackCalls, slowDowns }));
     await context.close(); await fixture.close();
     assert.deepEqual(errors, []); assert.deepEqual(slowDowns, []);
-    assert.equal(fixture.control.mediaFetches, 0); assert.equal(fixture.control.creates, 0);
-    assert.ok(prepares.every(body => body.onlyCached === true));
+    assert.equal(fixture.control.mediaFetches, 0); assert.equal(fixture.control.creates, allowUncached?1:0);
+    assert.equal(prepares.filter(body=>body.onlyCached===false).length,allowUncached?1:0);
   });
   await page.goto(fixture.origin); await page.waitForSelector('#workspace:not([hidden])');
   await page.locator('#catalog-type').selectOption('series');
@@ -83,33 +96,77 @@ test('three silent untagged versions are checked by sound until a version with a
 });
 
 test('when every cached version is silent, the player reports what it checked and offers the rest instead of claiming none exist', async t => {
-  const silent = [...['AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF', 'GGG'].map(group => [`Fixture.Show.S01E01.One.WEBRip.x264-${group}.mp4`, 'eac3']),['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false]];
-  const { page, fixture } = await setup(t, silent);
+  const silent=['AAA','BBB','CCC','DDD','EEE','FFF','GGG'].map(group=>[`Fixture.Show.S01E01.One.WEBRip.x264-${group}.mp4`,'eac3']);
+  const { page, fixture } = await setup(t,silent);
   await page.waitForFunction(() => !document.querySelector('#player-more-versions').hidden, null, { timeout: 120000 });
-  const first = await videoState(page);
-  assert.match(first.message, /Checked 5 versions; none had sound this browser can play\. 2 more cached versions are available to check\./);
-  assert.equal(first.moreText, 'Check more versions (2)');
-  assert.equal(first.paused, true);
-  assert.equal(fixture.control.playbackCalls, 5);
+  const first=await videoState(page);
+  assert.match(first.message,/Checked 5 versions; none had sound this browser can play\. 2 more versions are available to check\./);
+  assert.equal(first.moreText,'Check more versions (2)');assert.equal(first.paused,true);assert.equal(fixture.control.playbackCalls,5);
   await page.locator('#player-more-versions').click();
-  await page.waitForFunction(() => /Checked 7 versions/.test(document.querySelector('#player-message').textContent), null, { timeout: 90000 });
-  const done = await videoState(page);
-  assert.match(done.message, /Checked 7 versions; none had sound this browser can play\. No more cached versions remain\./);
-  assert.equal(done.more, true);
-  assert.equal(done.moreText, 'Find other versions');
-  assert.equal(fixture.control.playbackCalls, 7);
-  assert.equal(fixture.control.creates,0,'automatic audio recovery must never add torrents');
+  await page.waitForFunction(()=>/Checked 7 versions/.test(document.querySelector('#player-message').textContent),null,{timeout:90000});
+  const done=await videoState(page);
+  assert.match(done.message,/Checked 7 versions; none had sound this browser can play\. No more compatible versions were found/);
+  assert.equal(done.more,true);assert.equal(done.moreText,'Find other versions');assert.equal(fixture.control.playbackCalls,7);
   await page.locator('#player-more-versions').click();
   await page.locator('#source-dialog').waitFor({state:'visible'});
-  await page.waitForFunction(() => /AAC-HHH/.test(document.querySelector('#source-options').textContent), null, {timeout:30000});
-  assert.match(await page.locator('#source-options').textContent(),/AAC-HHH/);
-  assert.equal(await page.locator('#source-options .recommended button').first().textContent(),'Prepare');
+  await page.waitForFunction(()=>document.querySelector('#source-options')?.textContent.includes('AAA'),null,{timeout:30000});
   assert.equal(await page.getByRole('button',{name:'Refresh results'}).isVisible(),true);
-  assert.equal(fixture.control.creates,0,'an uncached file must not prepare before explicit selection');
   await page.locator('#close-source').click();
   assert.equal(await page.locator('#player').evaluate(dialog=>dialog.open),true);
 });
 
+test('silent cached playback automatically prepares one uncached AAC version, shows progress and resumes at the original position',async t=>{
+  const {page,fixture,played,prepares}=await setup(t,[
+    ['Fixture.Show.S01E01.One.WEBRip.x264-AAA.mp4','eac3'],
+    ['Fixture.Show.S01E01.One.WEBRip.x264-BBB.mp4','eac3'],
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false],
+  ],{allowUncached:true});
+  await page.waitForFunction(()=>/Checking version 2 for sound/i.test(document.querySelector('#player-message').textContent),null,{timeout:30000});
+  const origin=(await videoState(page)).time;
+  await page.waitForFunction(()=>/TorBox is preparing this version.*45%.*\ds/.test(document.querySelector('#player-message').textContent),null,{timeout:90000});
+  await page.waitForFunction(()=>{const video=document.querySelector('#video-slot video');return video?.webkitAudioDecodedByteCount>0&&!video.paused&&/HHH/.test(document.querySelector('#playing-title').textContent);},null,{timeout:60000});
+  const state=await videoState(page);
+  assert.deepEqual(played.map(name=>/-(\w{3})\./.exec(name)[1]),['AAA','BBB','HHH']);
+  assert.equal(fixture.control.creates,1);
+  assert.deepEqual(prepares.map(body=>body.onlyCached),[true,true,false]);
+  assert.ok(state.time>=origin-.5&&state.time<origin+8);
+  assert.equal(state.more,false);
+});
+
+test('New version can prepare a non-cached copy and keeps the playback position',async t=>{
+  const {page,fixture,played,prepares}=await setup(t,[
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-AAA.mkv','aac'],
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false],
+  ],{allowUncached:true});
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.currentTime>.5);
+  await page.locator('#video-slot video').evaluate(video=>video.pause());
+  const before=(await videoState(page)).time;
+  await page.locator('#player-version-toggle').click();
+  await page.locator('#player-new-version').click();
+  await page.waitForFunction(()=>/TorBox is preparing this version.*45%/.test(document.querySelector('#player-message').textContent),null,{timeout:30000});
+  await page.waitForFunction(()=>{const video=document.querySelector('#video-slot video');return /HHH/.test(document.querySelector('#playing-title').textContent)&&video?.readyState>=1&&!video.seeking;},null,{timeout:60000});
+  assert.deepEqual(played.map(name=>/-(\w{3})\./.exec(name)[1]),['AAA','HHH']);
+  assert.equal(fixture.control.creates,1);
+  assert.deepEqual(prepares.map(body=>body.onlyCached),[true,false]);
+  assert.ok((await videoState(page)).time>=before-.5);
+});
+
+test('closing the player while an uncached replacement is preparing cancels the obsolete playback switch',async t=>{
+  const {page,fixture,played,prepares}=await setup(t,[
+    ['Fixture.Show.S01E01.One.WEBRip.x264-AAA.mp4','eac3'],
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false],
+  ],{allowUncached:true});
+  await page.waitForFunction(()=>/TorBox is preparing this version.*45%/.test(document.querySelector('#player-message').textContent),null,{timeout:60000});
+  // A native play attempt must not dismiss the active preparation guard.
+  await page.locator('#video-slot video').evaluate(video=>{void video.play().catch(()=>{});});
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.paused);
+  await page.locator('#close-player').click();
+  await page.waitForFunction(()=>!document.querySelector('#player').open);
+  await page.waitForTimeout(4200);
+  assert.equal(fixture.control.playbackCalls,1);assert.equal(played.length,1);
+  assert.deepEqual(prepares.map(body=>body.onlyCached),[true,false]);
+  assert.equal(await page.locator('#player').evaluate(dialog=>dialog.open),false);
+});
 
 test('Options switches rejected cached versions repeatedly, keeps position, and remembers avoided copies', async t => {
   const releases=['AAA','BBB','CCC','DDD','EEE'].map(group => [`Fixture.Show.S01E01.One.720p.H264.AAC-${group}.mkv`, 'aac']);
@@ -164,7 +221,7 @@ test('failed New version search keeps the current cached copy and does not block
   await page.locator('#video-slot video').evaluate(video=>video.pause());
   await page.locator('#player-version-toggle').click();
   await page.locator('#player-new-version').click();
-  await page.waitForFunction(() => /No other cached version could be opened/.test(document.querySelector('#player-message')?.textContent||''),null,{timeout:35000});
+  await page.waitForFunction(() => /No other compatible version could be opened/.test(document.querySelector('#player-message')?.textContent||''),null,{timeout:35000});
   assert.equal(fixture.control.playbackCalls,1);
   assert.equal(await page.locator('#video-slot video').evaluate(video=>video.paused),true);
   const blocked=await page.evaluate(()=>Object.values(JSON.parse(localStorage.getItem('torbox-source-memory-v1')||'{}').titles?.['series:tt1234567']?.sources||{}).some(row=>row.bad===true));

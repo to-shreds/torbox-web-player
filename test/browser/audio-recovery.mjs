@@ -196,7 +196,7 @@ test('cross-origin EAC3 video automatically recovers to cached AAC decoding and 
 
 test('audio exhaustion pauses silent video and leaves a visible recovery action without a retry loop', async t => {
   const { page, fixture, observations } = await setup(t, { alternative: false });
-  await page.waitForFunction(() => { const video = document.querySelector('#video-slot video'); return video?.paused && /This version plays without sound in this browser\. No more cached versions remain\./.test(document.querySelector('#player-message').textContent); });
+  await page.waitForFunction(() => { const video = document.querySelector('#video-slot video'); return video?.paused && /This version plays without sound in this browser\. No more compatible versions were found in the current results\./.test(document.querySelector('#player-message').textContent); });
   assert.equal(await page.locator('#player-more-versions').isVisible(), true, 'exhaustion must offer a path beyond cached copies');
   assert.equal(await page.locator('#player-more-versions').textContent(), 'Find other versions');
   await page.locator('#player-more-versions').click();

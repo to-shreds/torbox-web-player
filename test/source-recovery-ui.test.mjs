@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { automaticCachedSourceOrder, browserPreparationOptions, isRecoverableSourceFailure, resolveAutomaticCachedSource, recommendSource, sourceLanguagePreference, sourceLanguageLabel, playbackFailureDetails } from '../public/discover.js';
+import { uncachedRecoverySourceOrder, automaticCachedSourceOrder, browserPreparationOptions, isRecoverableSourceFailure, resolveAutomaticCachedSource, recommendSource, sourceLanguagePreference, sourceLanguageLabel, playbackFailureDetails } from '../public/discover.js';
 
 const safe=(id,extra={})=>({id,hash:id.repeat(40),cached:true,browserContainer:true,browserFriendly:true,browserUnsupported:false,cachedBrowserPlayable:null,audioRisk:false,videoRisk:false,resolution:'720p',filename:'Fixture.Show.S01E01.H264.AAC.mp4',...extra});
 
@@ -76,4 +76,9 @@ test('playback diagnostic counts useful states without copying filenames, hashes
   const details=playbackFailureDetails({type:'series',id:'tt33043892',season:1,episode:2,apiKey:'secret-target'},[safe('a',{languages:['en'],filename:'private-file.mp4',title:'private-title',url:'https://cdn.example/secret'})],{code:'SOURCE_TIMEOUT',message:'secret-error',registered:{cacheAvailability:'unknown',cacheErrorCode:'TORBOX_TIMEOUT',session:'secret-session'}},1,'release-test.1');
   assert.deepEqual(details,{target:{type:'series',id:'tt33043892',season:1,episode:2},appBuild:'release-test.1',failureCode:'SOURCE_TIMEOUT',sourceCount:1,containerCounts:{mp4:1},eligibleCount:1,cacheAvailability:'unknown',cacheErrorCode:'TORBOX_TIMEOUT',languageCounts:{english:1,foreignOnly:0,unconfirmed:0}});
   assert.doesNotMatch(JSON.stringify(details),/private|secret|cdn|aaaaaaa/);
+});
+
+test('foreground uncached recovery excludes cached, unknown, unsafe and already requested candidates',()=>{
+  const rows=[safe('a'),safe('b',{cached:false}),safe('c',{cached:null}),safe('d',{cached:false,audioRisk:true}),safe('e',{cached:false}),safe('f',{cached:false,memoryBad:true}),safe('g',{cached:false,languages:['ru']})];
+  assert.deepEqual(uncachedRecoverySourceOrder(rows,{current:{type:'series'},recoveryUncachedTried:['hash:'+ 'e'.repeat(40)]},'series','balanced').map(row=>row.id),['b']);
 });
