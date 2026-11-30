@@ -19,11 +19,11 @@ async function setup(t, versions) {
   const fixture = await startFixture(Number(process.env.SOUND_TEST_PORT) || 4235);
   const context = await browser.newContext({ viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
   const page = await context.newPage(), errors = [], prepares = [], slowDowns = [], played = [];
-  const items = versions.map(([filename, kind], index) => ({ id: index + 1, kind, hash: (index + 1).toString(16).padStart(40, 'c'), name: 'Fixture Show', download_finished: true, download_present: true, files: [{ id: 0, short_name: filename, mimetype: media[kind].mime, size: media[kind].bytes.length }] }));
-  fixture.sourceLookup.lookup = async () => ({ complete: true, sources: items.map(item => ({ hash: item.hash, title: item.files[0].short_name, filename: item.files[0].short_name, resolution: /1080p/.test(item.files[0].short_name) ? '1080p' : '720p', videoCodec: 'H264', audioCodecs: [], size: item.files[0].size, provider: 'Synthetic real-name sound regression' })) });
+  const items = versions.map(([filename, kind, cached = true], index) => ({ id: index + 1, kind, cached, hash: (index + 1).toString(16).padStart(40, 'c'), name: 'Fixture Show', download_finished: true, download_present: true, files: [{ id: 0, short_name: filename, mimetype: media[kind].mime, size: media[kind].bytes.length }] }));
+  fixture.sourceLookup.lookup = async () => ({ complete: true, sources: items.map(item => ({ hash: item.hash, title: item.files[0].short_name, filename: item.files[0].short_name, resolution: /1080p/.test(item.files[0].short_name) ? '1080p' : '720p', videoCodec: 'H264', audioCodecs: item.cached===false&&item.kind==='aac'?['AAC']:[], size: item.files[0].size, provider: 'Synthetic real-name sound regression' })) });
   fixture.discovery.gateway.cached = async hashes => Object.fromEntries(hashes.map(hash => {
     const item = items.find(row => row.hash === hash);
-    return [hash, { cached: Boolean(item), files: item ? [{ name: item.files[0].short_name, size: item.files[0].size, mime: item.files[0].mimetype }] : [] }];
+    return [hash, { cached: item?.cached===true, files: item?.cached===true ? [{ name: item.files[0].short_name, size: item.files[0].size, mime: item.files[0].mimetype }] : [] }];
   }));
   fixture.provider.request = async (_path, params) => params?.id ? items.find(item => item.id === Number(params.id)) : items;
   fixture.provider.resolveForRelay = async id => {
@@ -83,7 +83,7 @@ test('three silent untagged versions are checked by sound until a version with a
 });
 
 test('when every cached version is silent, the player reports what it checked and offers the rest instead of claiming none exist', async t => {
-  const silent = ['AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF', 'GGG'].map(group => [`Fixture.Show.S01E01.One.WEBRip.x264-${group}.mp4`, 'eac3']);
+  const silent = [...['AAA', 'BBB', 'CCC', 'DDD', 'EEE', 'FFF', 'GGG'].map(group => [`Fixture.Show.S01E01.One.WEBRip.x264-${group}.mp4`, 'eac3']),['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false]];
   const { page, fixture } = await setup(t, silent);
   await page.waitForFunction(() => !document.querySelector('#player-more-versions').hidden, null, { timeout: 120000 });
   const first = await videoState(page);
@@ -94,9 +94,20 @@ test('when every cached version is silent, the player reports what it checked an
   await page.locator('#player-more-versions').click();
   await page.waitForFunction(() => /Checked 7 versions/.test(document.querySelector('#player-message').textContent), null, { timeout: 90000 });
   const done = await videoState(page);
-  assert.match(done.message, /Checked 7 versions; none had sound this browser can play\. No other cached version is available to check\./);
-  assert.equal(done.more, false);
+  assert.match(done.message, /Checked 7 versions; none had sound this browser can play\. No more cached versions remain\./);
+  assert.equal(done.more, true);
+  assert.equal(done.moreText, 'Find other versions');
   assert.equal(fixture.control.playbackCalls, 7);
+  assert.equal(fixture.control.creates,0,'automatic audio recovery must never add torrents');
+  await page.locator('#player-more-versions').click();
+  await page.locator('#source-dialog').waitFor({state:'visible'});
+  await page.waitForFunction(() => /AAC-HHH/.test(document.querySelector('#source-options').textContent), null, {timeout:30000});
+  assert.match(await page.locator('#source-options').textContent(),/AAC-HHH/);
+  assert.equal(await page.locator('#source-options .recommended button').first().textContent(),'Prepare');
+  assert.equal(await page.getByRole('button',{name:'Refresh results'}).isVisible(),true);
+  assert.equal(fixture.control.creates,0,'an uncached file must not prepare before explicit selection');
+  await page.locator('#close-source').click();
+  assert.equal(await page.locator('#player').evaluate(dialog=>dialog.open),true);
 });
 
 
@@ -192,4 +203,113 @@ test('Options sits beside PiP, never covers the picture, and opening the menu do
   assert.equal(fixture.control.playbackCalls,1,'opening options never changes source');
   assert.equal(await page.locator('#video-slot video').evaluate(video=>video.paused),false);
   assert.ok(await page.locator('#video-slot video').evaluate(video=>video.currentTime)>=position-.35);
+});
+
+
+test('Browse all versions selects the clicked alternative, shows elapsed progress, and preserves the episode position', async t => {
+  const releases=['AAA','BBB','CCC'].map(group => ['Fixture.Show.S01E01.One.720p.H264.AAC-'+group+'.mkv','aac']);
+  const { page, fixture, played, prepares } = await setup(t, releases);
+  await page.waitForFunction(() => document.querySelector('#video-slot video')?.currentTime > 0.5);
+  await page.locator('#player-version-toggle').click();
+  await page.locator('#player-browse-versions').click();
+  await page.locator('#source-dialog').waitFor({state:'visible'});
+  await page.waitForFunction(() => /AAC-CCC/.test(document.querySelector('#source-options')?.textContent||''));
+  assert.match(await page.locator('#source-options .recommended').textContent(), /AAC-BBB/, 'a different copy, not the currently playing one, must be recommended');
+  const current=page.locator('#source-options .source-current');
+  assert.equal(await current.count(),1);
+  assert.match(await current.textContent(), /AAC-AAA/);
+  assert.equal(await current.getByRole('button',{name:'Playing now'}).isDisabled(),true);
+  const position=await page.locator('#video-slot video').evaluate(video=>video.currentTime);
+  let held=0;
+  await page.route('**/api/discover/prepare',async route=>{
+    held++;
+    await new Promise(resolve=>setTimeout(resolve,1300));
+    try{await route.continue();}catch{}
+  });
+  const selected=page.locator('#source-options .source-table tr').filter({hasText:'AAC-CCC'}).getByRole('button',{name:'Play'});
+  await selected.click();
+  await page.waitForFunction(() => /· [01]s/.test(document.querySelector('#source-options > .source-working')?.textContent||''));
+  assert.equal(await selected.isDisabled(),true,'a pending selection cannot be clicked again');
+  assert.equal(fixture.control.playbackCalls,1,'old video continues while chosen source is prepared');
+  // The title changes before the /api/playback handoff completes, so wait
+  // for the chooser to close before asserting that the selected file loaded.
+  await page.locator('#source-dialog').waitFor({state:'hidden',timeout:45000});
+  await page.waitForFunction(() => {
+    const video=document.querySelector('#video-slot video');
+    return /AAC-CCC/.test(document.querySelector('#playing-title')?.textContent||'')&&video?.readyState>=1&&!video.seeking;
+  },null,{timeout:45000});
+  const resumed=await page.locator('#video-slot video').evaluate(video=>({time:video.currentTime,duration:video.duration}));
+  assert.ok(resumed.time>=Math.min(position,Math.max(0,resumed.duration-.25))-.5,'clicked version resumes at original position');
+  assert.equal(fixture.control.playbackCalls,2);
+  assert.deepEqual(played.map(name=>name.match(/AAC-(AAA|BBB|CCC)/)?.[1]),['AAA','CCC'],'the exact chosen alternative is played, not the recommended alternative');
+  assert.ok(held>=1);
+  assert.ok(prepares.every(body=>body.onlyCached===true),'cached-only manual switch never adds a new torrent');
+  assert.equal(fixture.control.creates,0);
+});
+
+test('manual source preparation failure stays visible and allows trying another version',async t=>{
+  const releases=['AAA','BBB','CCC'].map(group=>['Fixture.Show.S01E01.One.720p.H264.AAC-'+group+'.mkv','aac']);
+  const {page,fixture,played}=await setup(t,releases);
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.currentTime>0.5);
+  await page.locator('#player-version-toggle').click();
+  await page.locator('#player-browse-versions').click();
+  await page.waitForFunction(()=>/AAC-CCC/.test(document.querySelector('#source-options')?.textContent||''));
+  await page.route('**/api/discover/prepare',async route=>route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:'TORBOX_UNAVAILABLE',message:'Provider temporarily unavailable.'})}));
+  const recommended=page.locator('#source-options .recommended').getByRole('button',{name:'Play'});
+  await recommended.click();
+  await page.waitForFunction(()=>/Could not open that version:/.test(document.querySelector('#source-options > p')?.textContent||''));
+  assert.equal(await page.locator('#source-dialog').isVisible(),true,'a failed preparation must not close the chooser');
+  assert.equal(await recommended.isEnabled(),true,'the failed selection must be retryable');
+  assert.equal(fixture.control.playbackCalls,1,'failed preparation cannot replace the original video');
+  assert.deepEqual(played.map(name=>name.match(/AAC-(AAA|BBB|CCC)/)?.[1]),['AAA']);
+  await page.unroute('**/api/discover/prepare');
+  await page.locator('#source-options .source-table tr').filter({hasText:'AAC-CCC'}).getByRole('button',{name:'Play'}).click();
+  await page.waitForFunction(()=>/AAC-CCC/.test(document.querySelector('#playing-title')?.textContent||'')&&!document.querySelector('#source-dialog').open,null,{timeout:45000});
+  assert.equal(fixture.control.playbackCalls,2,'another version can be selected without restarting the app');
+  assert.equal(fixture.control.creates,0);
+});
+
+test('closing the manual chooser cancels a pending selection instead of switching later',async t=>{
+  const releases=['AAA','BBB','CCC'].map(group=>['Fixture.Show.S01E01.One.720p.H264.AAC-'+group+'.mkv','aac']);
+  const {page,fixture,played}=await setup(t,releases);
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.currentTime>0.5);
+  await page.locator('#player-version-toggle').click();
+  await page.locator('#player-browse-versions').click();
+  await page.waitForFunction(()=>/AAC-CCC/.test(document.querySelector('#source-options')?.textContent||''));
+  await page.route('**/api/discover/prepare',async route=>{
+    await new Promise(resolve=>setTimeout(resolve,1700));
+    try{await route.continue();}catch{}
+  });
+  await page.locator('#source-options .recommended button').first().click();
+  await page.waitForFunction(()=>/· \d+s/.test(document.querySelector('#source-options > .source-working')?.textContent||''));
+  await page.locator('#close-source').click();
+  await page.waitForTimeout(2100);
+  assert.equal(await page.locator('#source-dialog').isHidden(),true);
+  assert.equal(fixture.control.playbackCalls,1,'an abandoned selection may not start playback later');
+  assert.deepEqual(played.map(name=>name.match(/AAC-(AAA|BBB|CCC)/)?.[1]),['AAA']);
+  assert.equal(fixture.control.creates,0);
+});
+
+
+test('manual source chooser remains usable in a short phone landscape viewport',async t=>{
+  const releases=['AAA','BBB','CCC','DDD'].map(group=>['Fixture.Show.S01E01.One.720p.H264.AAC-'+group+'.mkv','aac']);
+  const {page,fixture,played}=await setup(t,releases);
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.currentTime>0.5);
+  await page.setViewportSize({width:832,height:384});
+  await page.locator('#player-version-toggle').click();
+  await page.locator('#player-browse-versions').click();
+  await page.waitForFunction(()=>/AAC-DDD/.test(document.querySelector('#source-options')?.textContent||''));
+  const sizes=await page.evaluate(()=>{
+    const dialog=document.querySelector('#source-dialog'),options=document.querySelector('#source-options');
+    return{dialogOverflow:getComputedStyle(dialog).overflowY,scrollHeight:dialog.scrollHeight,clientHeight:dialog.clientHeight,
+      pager:options.querySelector('.source-pager')?.textContent||''};
+  });
+  assert.equal(sizes.dialogOverflow,'auto','short landscape source chooser must permit scrolling');
+  assert.ok(sizes.clientHeight<=384,'source chooser stays within landscape viewport');
+  const chosen=page.locator('#source-options .source-table tr').filter({hasText:'AAC-DDD'}).getByRole('button',{name:'Play'});
+  await chosen.click();
+  await page.waitForFunction(()=>/AAC-DDD/.test(document.querySelector('#playing-title')?.textContent||'')&&!document.querySelector('#source-dialog').open,null,{timeout:45000});
+  assert.deepEqual(played.map(name=>name.match(/AAC-(AAA|BBB|CCC|DDD)/)?.[1]),['AAA','DDD']);
+  assert.equal(fixture.control.playbackCalls,2);
+  assert.equal(fixture.control.creates,0);
 });

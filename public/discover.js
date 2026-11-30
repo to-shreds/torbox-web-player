@@ -262,9 +262,23 @@ async function withinAutomaticBudget(action,signal){
     Promise.resolve().then(action).then(value=>{if(settled)return;settled=true;signal.removeEventListener('abort',stop);resolve(value);},error=>{if(settled)return;settled=true;signal.removeEventListener('abort',stop);reject(error);});
   });
 }
-export async function resolveAutomaticCachedSource(list,target,resolution,{prepare,onCandidate,onRejected,maxCandidates=AUTOMATIC_SOURCE_CANDIDATES,sizeProfile='balanced',totalTimeoutMs=AUTOMATIC_SOURCE_TOTAL_TIMEOUT_MS,requireCompatibleAudio=false,unknownProbes=STRICT_AUDIO_UNKNOWN_PROBES}={}){
+// Give a confirmed working season pack first refusal for the next episode,
+// without treating one episode's decoded audio as proof about another file.
+// Only apply the preference to safe, cached candidates for that exact target.
+export function preferSameTorrent(ordered,preferredTorrentHash,requireCompatibleAudio=false){
+  const rows=Array.isArray(ordered)?ordered:[];
+  const hash=typeof preferredTorrentHash==='string'?preferredTorrentHash.toLowerCase():'';
+  if(!/^[a-f0-9]{40}$/.test(hash))return rows;
+  const index=rows.findIndex(source=>source?.hash?.toLowerCase()===hash&&source.cached!==false&&
+    source.cachedBrowserPlayable!==false&&source.browserUnsupported!==true&&source.audioRisk!==true&&
+    source.videoRisk!==true&&source.memoryBad!==true&&source.memoryAudio!=='bad'&&
+    sourceLanguagePreference(source)>0&&(!requireCompatibleAudio||sourceAudioConfidence(source)>=2));
+  return index>0?[rows[index],...rows.slice(0,index),...rows.slice(index+1)]:rows;
+}
+export async function resolveAutomaticCachedSource(list,target,resolution,{prepare,onCandidate,onRejected,maxCandidates=AUTOMATIC_SOURCE_CANDIDATES,sizeProfile='balanced',totalTimeoutMs=AUTOMATIC_SOURCE_TOTAL_TIMEOUT_MS,requireCompatibleAudio=false,unknownProbes=STRICT_AUDIO_UNKNOWN_PROBES,preferredTorrentHash=''}={}){
   if(typeof prepare!=='function')throw new TypeError('Automatic source preparation is not configured.');
-  const candidates=strictAudioCandidates(automaticCachedSourceOrder(list,target?.type||'movie',resolution,sizeProfile),requireCompatibleAudio,unknownProbes).slice(0,Math.max(0,maxCandidates));
+  const ordered=automaticCachedSourceOrder(list,target?.type||'movie',resolution,sizeProfile);
+  const candidates=strictAudioCandidates(preferSameTorrent(ordered,target?.type==='series'?preferredTorrentHash:'',requireCompatibleAudio),requireCompatibleAudio,unknownProbes).slice(0,Math.max(0,maxCandidates));
   if(!candidates.length){const error=new Error(NO_CACHED_BROWSER_SOURCE_MESSAGE);error.code='NO_CACHED_BROWSER_SOURCE';throw error;}
   const budgetSignal=Number.isFinite(totalTimeoutMs)&&totalTimeoutMs>0?AbortSignal.timeout(totalTimeoutMs):null;
   for(const source of candidates){
@@ -277,12 +291,18 @@ export async function resolveAutomaticCachedSource(list,target,resolution,{prepa
   }
   const error=new Error(NO_CACHED_BROWSER_SOURCE_MESSAGE);error.code='NO_CACHED_BROWSER_SOURCE';throw error;
 }
+// Catalog dates are advisory for manual selection; auto-next still respects them.
+export function upcomingEpisodeLabel(released, now = Date.now()) {
+  const timestamp = Date.parse(released);
+  if (!Number.isFinite(timestamp) || timestamp <= now) return '';
+  return 'Expected ' + new Intl.DateTimeFormat('en-US', {month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}).format(timestamp);
+}
 export function episodeQueue(meta, target, now = Date.now()) {
   if (!meta || target?.type !== 'series' || !Array.isArray(meta.episodes)) return [];
-  const released = meta.episodes.filter(e => !e.released || Date.parse(e.released) <= now).sort((a,b)=>a.season-b.season||a.episode-b.episode);
-  const index = released.findIndex(e => e.season === target.season && e.episode === target.episode);
+  const ordered = [...meta.episodes].sort((a,b)=>a.season-b.season||a.episode-b.episode);
+  const index = ordered.findIndex(e => e.season === target.season && e.episode === target.episode);
   if (index < 0) return [];
-  return released.slice(index + 1).map(e => ({ type:'series', id:meta.id, season:e.season, episode:e.episode, name:e.name || `Episode ${e.episode}` }));
+  return ordered.slice(index + 1).filter(e => !e.released || Date.parse(e.released) <= now).map(e => ({ type:'series', id:meta.id, season:e.season, episode:e.episode, name:e.name || `Episode ${e.episode}` }));
 }
 export function lowerResolutionOrder(current, selected = 'auto') {
   const value = String(current || selected || '').toLowerCase();
@@ -295,6 +315,19 @@ export function sourceRecoveryKey(source) {
   const id=String(source?.id||'').trim();if(id)return `id:${id}`;
   const fallback=[source?.provider,source?.filename||source?.title,source?.resolution||source?.quality].map(value=>String(value||'').trim().toLowerCase()).filter(Boolean).join('|');
   return fallback?`source:${fallback}`:'';
+}
+// Never recommend the copy already playing as a replacement. A refreshed
+// search may issue a new selection token, but hash + exact filename survive.
+export function isCurrentPlaybackSource(source, current) {
+  if(!source||!current)return false;
+  if(source.id&&current.id&&source.id===current.id)return true;
+  const hash=String(source.hash||'').trim().toLowerCase();
+  const playingHash=String(current.hash||'').trim().toLowerCase();
+  const filename=String(source.filename||source.title||'').trim().toLowerCase();
+  // The actual episode file can differ from a containing season-pack title.
+  // Compare the original indexed source descriptor, not the prepared file.
+  const playingFilename=String(current.sourceFilename||current.filename||current.title||'').trim().toLowerCase();
+  return !!hash&&hash===playingHash&&!!filename&&filename===playingFilename;
 }
 export const MAX_AUTOMATIC_SOURCE_ATTEMPTS = 3;
 // When this browser can observe decoded audio, each switched version is
@@ -498,7 +531,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
   }
 
   function buildContext(meta,target,episodeName,resolution,source){
-    return {title:meta?.name||'',poster:meta?.poster||'',episodeName:episodeName||'',resolution,current:{...target,name:episodeName||''},sourceResolution:source?.resolution||source?.quality||'',sourceInfo:source?{id:source.id||'',hash:source.hash||'',filename:source.playbackFilename||source.filename||'',title:source.title||'',provider:source.provider||'',resolution:source.resolution||source.quality||'',container:source.container||'',containerStatus:source.containerStatus||'',browserContainer:source.browserContainer===true,browserUnsupported:source.browserUnsupported===true,audioRisk:source.audioRisk===true,videoRisk:source.videoRisk===true,audioCompatible:source.audioCompatible===true,memoryAudio:source.memoryAudio||'unknown',videoCodec:source.videoCodec||'',audioCodecs:Array.isArray(source.audioCodecs)?source.audioCodecs.slice(0,6):[]}:null,queue:target.type==='series'?episodeQueue(meta,target):[]};
+    return {title:meta?.name||'',poster:meta?.poster||'',episodeName:episodeName||'',resolution,current:{...target,name:episodeName||''},sourceResolution:source?.resolution||source?.quality||'',sourceInfo:source?{id:source.id||'',hash:source.hash||'',filename:source.playbackFilename||source.filename||'',sourceFilename:source.filename||source.title||'',title:source.title||'',provider:source.provider||'',resolution:source.resolution||source.quality||'',container:source.container||'',containerStatus:source.containerStatus||'',browserContainer:source.browserContainer===true,browserUnsupported:source.browserUnsupported===true,audioRisk:source.audioRisk===true,videoRisk:source.videoRisk===true,audioCompatible:source.audioCompatible===true,memoryAudio:source.memoryAudio||'unknown',videoCodec:source.videoCodec||'',audioCodecs:Array.isArray(source.audioCodecs)?source.audioCodecs.slice(0,6):[]}:null,queue:target.type==='series'?episodeQueue(meta,target):[]};
   }
   const closeTitleForPlayback = () => { if (!guestMode && $('title-dialog').open) {closingTitleForPlayback=true;$('title-dialog').close();} };
 
@@ -510,15 +543,17 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     if(!result.sources?.length){const error=new Error('No supported source found.');error.code='NO_CACHED_BROWSER_SOURCE';error.complete=lookup.complete;throw error;}return {...result,complete:lookup.complete,sources:applyDeviceVideoSupport(applySourceMemory(target,result.sources),hevcSupport)};
   }
 
-  async function readyFile(source, { signal, unattended=false, allowBrowserUnsupported=false, requireCompatibleAudio=unattended&&!audioDecodeObservable, waitForPreparation=true, onlyCached=source.cached===true, preparationTimeoutMs=300000, initialTimeoutMs=waitForPreparation?60000:AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS } = {}){
+  async function readyFile(source, { signal, unattended=false, allowBrowserUnsupported=false, requireCompatibleAudio=unattended&&!audioDecodeObservable, waitForPreparation=true, onlyCached=source.cached===true, preparationTimeoutMs=300000, initialTimeoutMs=waitForPreparation?60000:AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS, onProgress } = {}){
     const deadline=Date.now()+(waitForPreparation?preparationTimeoutMs:initialTimeoutMs);
     const preparationSignal=AbortSignal.timeout(waitForPreparation?preparationTimeoutMs:initialTimeoutMs);
     const boundedSignal=signal?AbortSignal.any([signal,preparationSignal]):preparationSignal;
     const request=async(path,options,timeoutMs)=>{const timeout=AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,deadline-Date.now())));try{return await api(path,{...options,signal:AbortSignal.any([boundedSignal,timeout])});}catch(error){if((!waitForPreparation||onlyCached)&&(timeout.aborted||preparationSignal.aborted)&&!signal?.aborted)throw automaticBudgetError();throw error;}};
+    onProgress?.(onlyCached?'Checking the cached copy in TorBox…':'Sending your selected torrent to TorBox…');
     let result=await request('/api/discover/prepare',{method:'POST',data:{source:source.id,onlyCached}},initialTimeoutMs);
     while(Date.now()<deadline){
       if(boundedSignal.aborted){if(preparationSignal.aborted&&!signal?.aborted)throw automaticBudgetError();throw boundedSignal.reason;}
       if(result.state==='ready'){
+        onProgress?.('Version ready. Opening the selected video…');
         const compatibility=validatePreparedSource(source,result,{unattended,requireCompatibleAudio,allowBrowserUnsupported});
         Object.assign(source,compatibility,{playbackFilename:result.file?.filename||result.file?.title||source.filename});
         return {...result,compatibility};
@@ -528,12 +563,14 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         const error=new Error(result.message||'This source uses a file format Android Chrome cannot play.');error.code='BROWSER_CONTAINER_UNSUPPORTED';throw error;
       }
       if(result.state==='choose_file'){
+        onProgress?.('Verifying the exact video file for this episode…');
         if(!result.files?.length)throw new Error('No matching video file was found.');
         const selected=unattended?selectAutomaticVideoFile(result.files,source.deviceVideoSupport):result.files[0];
         if(!selected){const error=new Error('This cached source contains only file formats Android Chrome cannot play.');error.code='BROWSER_CONTAINER_UNSUPPORTED';throw error;}
         result=await request('/api/discover/status?'+new URLSearchParams({source:source.id,file:selected.id}),{},waitForPreparation?30000:AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS);continue;
       }
       if(result.state!=='preparing'){const error=new Error(result.message||'This source is unavailable.');if(!waitForPreparation)error.code='CACHED_SOURCE_NOT_READY';throw error;}
+      onProgress?.(onlyCached?'Waiting for the cached file to become ready…':'TorBox is preparing this torrent. This can take several minutes…');
       // Cached additions can take a moment to appear in mylist. Poll inside the
       // same candidate budget instead of discarding a ready copy immediately.
       try{await abortableDelay(Math.min(waitForPreparation?3500:400,Math.max(1,deadline-Date.now())),boundedSignal);}
@@ -544,15 +581,17 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     throw new Error('TorBox is still preparing this source. Try again shortly.');
   }
 
-  async function readyBrowserSource(sources,target,resolution,{signal,onCandidate,maxCandidates=AUTOMATIC_SOURCE_CANDIDATES,cacheErrorCode,requireCompatibleAudio=!audioDecodeObservable,unknownProbes=STRICT_AUDIO_UNKNOWN_PROBES}={}){
+  async function readyBrowserSource(sources,target,resolution,{signal,onCandidate,maxCandidates=AUTOMATIC_SOURCE_CANDIDATES,cacheErrorCode,requireCompatibleAudio=!audioDecodeObservable,unknownProbes=STRICT_AUDIO_UNKNOWN_PROBES,preferredTorrentHash=''}={}){
     if(blockedCacheChecks.has(cacheErrorCode)){const error=new Error(cacheErrorCode==='TORBOX_RATE_LIMITED'?'TorBox is temporarily limiting requests. Wait a moment, then check again.':cacheErrorCode==='TORBOX_ACCESS_DENIED'?'TorBox could not authorize the availability check. Check your account sign-in, then retry.':cacheErrorCode==='TORBOX_NOT_CONFIGURED'?'The TorBox connection is not configured. Check your account connection.':cacheErrorCode==='TORBOX_PLAN_RESTRICTED'?'TorBox reported an account restriction while checking availability.':'TorBox returned an unreadable availability response. Check again shortly.');error.code=cacheErrorCode;throw error;}
     // A policy rejection belongs to this bounded attempt, not permanent user
     // feedback. Browser support can change independently of the source itself.
-    return resolveAutomaticCachedSource(sourcesForAudioRequirement(sources,requireCompatibleAudio),target,resolution,{maxCandidates,sizeProfile:getSettings().sourceSizeProfile,onCandidate,requireCompatibleAudio,unknownProbes,prepare:(source,{signal:budgetSignal})=>readyFile(source,{signal:signal&&budgetSignal?AbortSignal.any([signal,budgetSignal]):signal||budgetSignal,unattended:true,waitForPreparation:false,onlyCached:true,requireCompatibleAudio})});
+    return resolveAutomaticCachedSource(sourcesForAudioRequirement(sources,requireCompatibleAudio),target,resolution,{maxCandidates,sizeProfile:getSettings().sourceSizeProfile,onCandidate,requireCompatibleAudio,unknownProbes,preferredTorrentHash,prepare:(source,{signal:budgetSignal})=>readyFile(source,{signal:signal&&budgetSignal?AbortSignal.any([signal,budgetSignal]):signal||budgetSignal,unattended:true,waitForPreparation:false,onlyCached:true,requireCompatibleAudio})});
   }
 
-  async function preparedPlayback(target,resolution,{signal,onCandidate,refresh=false}={}){
-    const key=JSON.stringify([target.type,target.id,target.season??null,target.episode??null,resolution,getSettings().sourceSizeProfile,$('viewer').value]);
+  async function preparedPlayback(target,resolution,{signal,onCandidate,refresh=false,preferredTorrentHash=''}={}){
+    const previousHash=target?.type==='series'&&/^[a-f0-9]{40}$/i.test(preferredTorrentHash)?preferredTorrentHash.toLowerCase():'';
+    // The ordinary warm-cache entry must not mask a same-pack candidate.
+    const key=JSON.stringify([target.type,target.id,target.season??null,target.episode??null,resolution,getSettings().sourceSizeProfile,$('viewer').value,previousHash]);
     if(refresh)preparations.delete(key);
     const notify=source=>{if(!signal?.aborted)onCandidate?.(source);};
     const prepared=await preparations.get(key,async backgroundSignal=>{
@@ -560,7 +599,18 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       let registered;
       try{
         registered=await registeredSources(target,bounded,{fast:true,refresh});
-        try{return{...await readyBrowserSource(registered.sources,target,resolution,{signal:bounded,onCandidate:notify,cacheErrorCode:registered.cacheErrorCode,requireCompatibleAudio:registered.complete===false||!audioDecodeObservable,
+        // The short initial index may omit a season-pack torrent. Search the
+        // complete results before choosing a different copy unless the fast
+        // batch already proves this hash has a cached, compatible candidate.
+        if(previousHash&&registered.complete===false&&!registered.sources.some(source=>
+          source.hash?.toLowerCase()===previousHash&&source.cached===true&&
+          source.cachedBrowserPlayable!==false&&source.audioRisk!==true&&source.videoRisk!==true&&
+          source.browserUnsupported!==true&&source.memoryBad!==true&&source.memoryAudio!=='bad'&&
+          sourceAudioConfidence(source)>=2)){
+          try{registered=await registeredSources(target,bounded,{complete:true});}
+          catch(error){if(bounded.aborted||error?.name==='AbortError'||blockedCacheChecks.has(error?.code))throw error;}
+        }
+        try{return{...await readyBrowserSource(registered.sources,target,resolution,{signal:bounded,onCandidate:notify,cacheErrorCode:registered.cacheErrorCode,preferredTorrentHash:previousHash,requireCompatibleAudio:registered.complete===false||!audioDecodeObservable,
           // An incomplete first batch is followed by the complete search, which
           // performs any unknown-audio probe; do not prepare the same probe twice.
           unknownProbes:registered.complete===false?0:STRICT_AUDIO_UNKNOWN_PROBES}),registered};}
@@ -571,12 +621,12 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       // before falling back to audio the browser must check during playback.
       try{
         registered=await registeredSources(target,bounded,{complete:true});
-        return{...await readyBrowserSource(registered.sources,target,resolution,{signal:bounded,onCandidate:notify,cacheErrorCode:registered.cacheErrorCode}),registered};
+        return{...await readyBrowserSource(registered.sources,target,resolution,{signal:bounded,onCandidate:notify,cacheErrorCode:registered.cacheErrorCode,preferredTorrentHash:previousHash}),registered};
       }catch(error){error.registered=registered?.sources?.length?registered:error.registered||registered;throw error;}
     },{signal});
     const remembered=applySourceMemory(target,[prepared.source])[0];
     if(remembered.memoryBad||remembered.memoryAudio==='bad'){
-      preparations.delete(key);return preparedPlayback(target,resolution,{signal,onCandidate});
+      preparations.delete(key);return preparedPlayback(target,resolution,{signal,onCandidate,preferredTorrentHash:previousHash});
     }
     return prepared;
   }
@@ -774,7 +824,14 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         const shareButton=button('Share',()=>quickDriveShare(meta,target,episode.name,shareButton));shareButton.hidden=guestMode||typeof driveTest!=='function';shareButton.classList.add('advanced-only');
         const more=button('Options',()=>openOptions(meta,target,episode.name));more.setAttribute('aria-label',`More options for ${episode.name}`);more.classList.add('advanced-only');
         actions.append(playButton,shareButton,more);row.append(number,info,actions);
-        if(episode.released&&Date.parse(episode.released)>Date.now()){playButton.disabled=true;shareButton.disabled=true;more.disabled=true;row.classList.add('future');}
+        const upcoming=upcomingEpisodeLabel(episode.released);
+        if(upcoming){
+          row.classList.add('future');
+          const date=element('time',upcoming,'episode-release-date');
+          date.dateTime=new Date(episode.released).toISOString();
+          date.title='Expected release date from the catalog; actual availability may differ.';
+          info.append(date);
+        }
         list.append(row);
       }
     };
@@ -783,33 +840,109 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     void resolveQuickTarget(meta).then(resolved=>{if(active&&currentMeta===meta&&$('title-dialog').open)warmPlayback(resolved.target);}).catch(()=>{});
   }
 
-  async function openOptions(meta,target,episodeName=''){
+  async function openOptions(meta,target,episodeName='',options={}) {
     currentMeta=meta;if(!$('source-dialog').open)$('source-dialog').showModal();$('source-title').textContent=episodeName?`${meta.name} · S${target.season}E${target.episode}`:meta.name;
-    await findSources(meta,target,episodeName);
+    await findSources(meta,target,episodeName,options);
   }
 
-  function renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,page=0){
+  async function openPlaybackAlternatives(context){
+    if(!active||guestMode||!context?.current||!['movie','series'].includes(context.current.type))return false;
+    const current=context.current,target={type:current.type,id:current.id};
+    if(current.type==='series'){target.season=current.season;target.episode=current.episode;}
+    const meta={id:target.id,type:target.type,name:context.title||'Current title',poster:context.poster||'',episodes:[]};
+    await openOptions(meta,target,context.episodeName||'',{recoveryContext:context,complete:true,refresh:true});
+    return true;
+  }
+
+  function selectedPlaybackContext(meta,target,episodeName,resolution,source,recoveryContext){
+    const next=buildContext(meta,target,episodeName,resolution,source);
+    if(!recoveryContext)return next;
+    const attempted=new Set(Array.isArray(recoveryContext.recoveryTried)?recoveryContext.recoveryTried:[]);
+    const position=Number.isFinite(recoveryContext.recoveryPosition)?Math.max(0,recoveryContext.recoveryPosition):0;
+    return {...next,recoveryPosition:position,audioRecoveryOrigin:position,recoveryTried:[...attempted],
+      recoverySkipped:[...(recoveryContext.recoverySkipped||[])],recoveryAllowance:attempted.size+MAX_AUDIO_RECOVERY_ATTEMPTS,
+      queue:recoveryContext.queue||next.queue,forceStartOver:false,rewindOnResumeSeconds:0,resumeIntent:true};
+  }
+
+
+  const currentPlaybackSource=(source, recoveryContext)=>isCurrentPlaybackSource(source,recoveryContext?.sourceInfo);
+
+  function renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,page=0,recoveryContext=null){
     area.replaceChildren(status);
-    const controls=element('div','','source-controls'),label=element('label','Resolution'),select=createResolutionSelect(resolution);label.append(select);controls.append(label);area.append(controls);
+    const controls=element('div','','source-controls'),label=element('label','Resolution'),select=createResolutionSelect(resolution);label.append(select);controls.append(label);
+    if(recoveryContext)controls.append(button('Refresh results',()=>findSources(meta,target,episodeName,{recoveryContext,complete:true,refresh:true})));
+    area.append(controls);
     const visible=filterSourcesByResolution(list,resolution);
     if(!visible.length){
-      area.append(element('p','No sources match this resolution.','source-note'));
-      select.addEventListener('change',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,select.value,0));
+      area.append(element('p','No sources match this resolution. Change the resolution filter to see other copies.','source-feedback'));
+      select.addEventListener('change',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,select.value,0,recoveryContext));
       return;
     }
-    const best=recommendSource(visible,target.type,resolution),context=best?buildContext(meta,target,episodeName,resolution,best):null;
+    const choices=recoveryContext?visible.filter(source=>!currentPlaybackSource(source,recoveryContext)&&!source.audioRisk&&!source.videoRisk&&source.browserUnsupported!==true&&source.memoryBad!==true&&source.memoryAudio!=='bad'):visible;
+    const best=recommendSource(choices,target.type,resolution);
+    let selecting=false;
+
+    async function selectSource(source){
+      if(selecting||!active||generation!==sourceGeneration||!$('source-dialog').open)return;
+      if(currentPlaybackSource(source,recoveryContext))return;
+      selecting=true;
+      const started=Date.now(),originalControls=[...area.querySelectorAll('button,select')].map(node=>[node,node.disabled]);
+      originalControls.forEach(([node])=>{node.disabled=true;});
+      let stage='Checking TorBox connection…',timer;
+      const alive=()=>active&&generation===sourceGeneration&&$('source-dialog').open;
+      const report=()=>{
+        if(!alive())return;
+        status.classList.remove('error');
+        status.classList.add('source-working');
+        status.textContent=stage+' · '+Math.floor((Date.now()-started)/1000)+'s';
+      };
+      report();timer=setInterval(report,1000);
+      try{
+        await ensureService();
+        if(!alive())return;
+        const selectedSignal=AbortSignal.any([sourceAbort.signal,AbortSignal.timeout(330000)]);
+        const result=await readyFile(source,{
+          signal:selectedSignal,unattended:false,
+          // A deliberate manual choice must not be rejected by the automatic
+          // sound/codec heuristics; the browser still checks actual playback.
+          onProgress:message=>{stage=message;report();}
+        });
+        if(!alive())return;
+        stage='Opening your selected copy…';report();
+        const switched=await play(result.file,selectedPlaybackContext(meta,target,episodeName,resolution,source,recoveryContext));
+        if(!alive())return;
+        if(!switched)throw new Error('The selected copy could not start. Choose a different version or try again.');
+        $('source-dialog').close();
+        closeTitleForPlayback();
+      }catch(error){
+        if(!alive())return;
+        status.classList.remove('source-working');
+        status.textContent='Could not open that version: '+(error?.name==='TimeoutError'?'TorBox took too long to respond. Try again.':error?.message||'Unknown error. Try another version.');
+        status.classList.add('error');
+      }finally{
+        clearInterval(timer);
+        if(alive()){
+          status.classList.remove('source-working');
+          selecting=false;
+          originalControls.forEach(([node,disabled])=>{node.disabled=disabled;});
+        }
+      }
+    }
+
     if(best){
       const box=element('section','','recommended'),copy=element('div','','recommended-copy');
-      copy.append(element('div','Recommended','recommended-kicker'),element('div',best.title,'recommended-title'),element('p',[best.cached?'Cached':'Not cached',qualityText(best),formatBytes(best.size),Number.isSafeInteger(best.seeders)?best.seeders+' seeders':''].filter(Boolean).join(' · '),'recommended-meta'));
+      copy.append(element('div',recoveryContext?'Suggested alternative':'Recommended','recommended-kicker'),element('div',best.title,'recommended-title'),element('p',[best.cached?'Cached':'Not cached',qualityText(best),formatBytes(best.size),Number.isSafeInteger(best.seeders)?best.seeders+' seeders':''].filter(Boolean).join(' · '),'recommended-meta'));
       const recommendedActions=element('div','','recommended-actions');
-      recommendedActions.append(button(best.cached?'Play':'Prepare',async()=>{try{await ensureService();const result=await readyFile(best,{signal:AbortSignal.timeout(330000)});$('source-dialog').close();closeTitleForPlayback();await play(result.file,buildContext(meta,target,episodeName,resolution,best));}catch(e){status.textContent=e.message;status.classList.add('error');}},true));
-      if(!guestMode&&typeof driveTest==='function')recommendedActions.append(button('Share',async()=>{try{await ensureService();const result=await readyFile(best,{signal:AbortSignal.timeout(330000),unattended:true});$('source-dialog').close();if($('title-dialog').open)$('title-dialog').close();await driveTest(result.file,context);}catch(e){status.textContent=e.message;status.classList.add('error');}}));
+      recommendedActions.append(button(best.cached?'Play':'Prepare',()=>void selectSource(best),true));
+      if(!guestMode&&typeof driveTest==='function')recommendedActions.append(button('Share',async()=>{try{await ensureService();const result=await readyFile(best,{signal:AbortSignal.timeout(330000),unattended:true});$('source-dialog').close();if($('title-dialog').open)$('title-dialog').close();await driveTest(result.file,selectedPlaybackContext(meta,target,episodeName,resolution,best,recoveryContext));}catch(e){status.textContent=e.message;status.classList.add('error');}}));
       box.append(copy,recommendedActions);area.append(box);
+    }else if(recoveryContext){
+      area.append(element('p','No other compatible versions are recommended. You can try another listed copy or refresh the search.','source-feedback'));
     }
 
     const alternates=visible.filter(source=>source.id!==best?.id);
     if(alternates.length){
-      const mobile=typeof matchMedia==='function'&&matchMedia('(max-width: 620px)').matches,pageSize=mobile?3:6,pages=Math.max(1,Math.ceil(alternates.length/pageSize)),safePage=Math.min(Math.max(0,page),pages-1);
+      const compact=typeof matchMedia==='function'&&(matchMedia('(max-width: 620px)').matches||matchMedia('(max-height: 700px)').matches),pageSize=compact?3:6,pages=Math.max(1,Math.ceil(alternates.length/pageSize)),safePage=Math.min(Math.max(0,page),pages-1);
       const rows=alternates.slice(safePage*pageSize,(safePage+1)*pageSize);
       const wrap=element('div','','source-table-wrap'),table=element('table','','source-table'),head=document.createElement('thead'),hr=document.createElement('tr');
       for(const title of ['Filename','Size','Seeders','Quality','TorBox',''])hr.append(element('th',title));head.append(hr);table.append(head);const body=document.createElement('tbody');
@@ -818,36 +951,38 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         nameCell.append(element('span',source.title,'source-title-cell'),element('small',[formatBytes(source.size),Number.isSafeInteger(source.seeders)?source.seeders+' seeders':'seeders —',qualityText(source),source.cached?'Cached':source.cached===false?'Not cached':'Cache ?'].join(' · '),'source-mobile-meta'));
         row.append(nameCell,element('td',formatBytes(source.size)),element('td',Number.isSafeInteger(source.seeders)?String(source.seeders):'—'),element('td',qualityText(source)),element('td',source.cached?'Cached':source.cached===false?'Not cached':'Unknown',source.cached?'cache-yes':'cache-no'));
         const action=document.createElement('td');
-        if(source.browserUnsupported){
+        if(currentPlaybackSource(source,recoveryContext)){
+          row.classList.add('source-current');const current=button('Playing now',()=>{});current.disabled=true;current.title='This is the copy currently playing';action.append(current);
+        }else if(source.browserUnsupported){
           row.classList.add('source-blocked');const unsupported=button('Not playable',()=>{});unsupported.disabled=true;unsupported.title=source.hint||'This container cannot play in Android Chrome';action.append(unsupported);
         }else if(source.memoryBad||source.memoryAudio==='bad'){
-          row.classList.add('source-blocked');const allow=button('Allow',()=>{setSourceBad(target,source,false);setAudioFeedback(target,source,'unknown');findSources(meta,target,episodeName);});allow.title='Remove this source from the local bad-source list';action.append(allow);
-        }else action.append(button(source.cached?'Play':'Prepare',async()=>{try{await ensureService();const result=await readyFile(source,{signal:AbortSignal.timeout(330000)});$('source-dialog').close();closeTitleForPlayback();await play(result.file,buildContext(meta,target,episodeName,resolution,source));}catch(e){status.textContent=e.message;status.classList.add('error');}}));
+          row.classList.add('source-blocked');const allow=button('Allow',()=>{setSourceBad(target,source,false);setAudioFeedback(target,source,'unknown');findSources(meta,target,episodeName,{recoveryContext,complete:!!recoveryContext});});allow.title='Remove this source from the local bad-source list';action.append(allow);
+        }else action.append(button(source.cached?'Play':'Prepare',()=>void selectSource(source)));
         row.append(action);body.append(row);
       }
       table.append(body);wrap.append(table);area.append(wrap);
       if(pages>1){
-        const pager=element('nav','','source-pager'),prev=button('‹',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,safePage-1)),next=button('›',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,safePage+1));
-        prev.disabled=safePage===0;next.disabled=safePage===pages-1;pager.append(prev,element('span',`${safePage+1} / ${pages}`),next);area.append(pager);
+        const pager=element('nav','','source-pager'),prev=button('‹',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,safePage-1,recoveryContext)),next=button('›',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,safePage+1,recoveryContext));
+        prev.disabled=safePage===0;next.disabled=safePage===pages-1;pager.append(prev,element('span',(safePage+1)+' / '+pages),next);area.append(pager);
       }
     }
-    select.addEventListener('change',()=>{setResolution(select.value);renderSourceTable(meta,list,target,episodeName,generation,area,status,select.value,0);});
+    select.addEventListener('change',()=>{setResolution(select.value);renderSourceTable(meta,list,target,episodeName,generation,area,status,select.value,0,recoveryContext);});
   }
 
-  async function findSources(meta,target,episodeName=''){
-    cancelSource();const generation=sourceGeneration;sourceAbort=new AbortController();const area=$('source-options'),status=element('p','Finding sources…','status subtle-status');area.replaceChildren(status);
+  async function findSources(meta,target,episodeName='',{recoveryContext=null,complete=false,refresh=false}={}){
+    cancelSource();const generation=sourceGeneration;sourceAbort=new AbortController();const area=$('source-options'),status=element('p','Searching for versions…','status subtle-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.classList.add('source-working');area.replaceChildren(status);
     const alive=()=>active&&generation===sourceGeneration&&$('source-dialog').open;
     try{
-      const result=await registeredSources(target,sourceAbort.signal);if(!alive())return;status.textContent=result.warning||'';renderSourceTable(meta,result.sources,target,episodeName,generation,area,status,getResolution(target));
-    }catch(e){if(alive()){status.textContent=e.message;status.classList.add('error');area.append(button('Retry',()=>findSources(meta,target,episodeName)));}}
+      const result=await registeredSources(target,sourceAbort.signal,{complete:complete||!!recoveryContext,refresh});if(!alive())return;status.classList.remove('source-working');status.textContent=result.warning||(recoveryContext?'Found '+result.sources.length+' versions. Select another copy below; the current video can keep playing while TorBox prepares it.':'Found '+result.sources.length+' versions. Choose a copy to start.');renderSourceTable(meta,result.sources,target,episodeName,generation,area,status,recoveryContext?'auto':getResolution(target),0,recoveryContext);
+    }catch(e){if(alive()){status.classList.remove('source-working');status.textContent=e.message;status.classList.add('error');area.append(button('Retry',()=>findSources(meta,target,episodeName,{recoveryContext,complete,refresh:true})));}}
   }
 
-  async function prepareNext(context,{signal}={}){
+  async function prepareNext(context,{signal,preferredTorrentHash=''}={}){
     if(!active||!context?.queue?.length)return null;const next=context.queue[0],rest=context.queue.slice(1);
     const bounded=signal?AbortSignal.any([signal,AbortSignal.timeout(20000)]):AbortSignal.timeout(20000);
     try{
       const meta=await api(`/api/discover/meta?type=series&id=${next.id}`,{signal:bounded});
-      const {source:best,result}=await preparedPlayback(next,context.resolution||'auto',{signal:bounded});if(best.audioRisk)return null;
+      const {source:best,result}=await preparedPlayback(next,context.resolution||'auto',{signal:bounded,preferredTorrentHash});if(best.audioRisk)return null;
       return{file:result.file,context:{...buildContext(meta.meta,next,next.name||'',context.resolution||getResolution(next),best),poster:meta.meta.poster||context.poster,queue:rest}};
     }catch(error){
       if(error?.name==='AbortError'||error?.name==='TimeoutError')throw error;
@@ -962,7 +1097,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       guestMode=true;active=true;
       await showTitle({type:scope.type,id:scope.id,name:scope.name||'Shared title',poster:scope.poster||''});
     },
-    cancelPlayback,prepareNext,playPreparedNext,playNext,recoverPlayback,openHistoryTitle,resumeRecent,startOverRecent:entry=>resumeRecent(entry,true),historyChanged(){renderNextUp();},settingsChanged(){preparations.clear();refreshPosterRatings();renderWatchlist();renderSearchHistory();renderNextUp();if(currentMeta&&$('title-dialog').open){updateWatchlistButton();if(currentMeta.type==='series')renderEpisodes(currentMeta);else renderMovieActions(currentMeta);renderTitleExtras();}},
+    cancelPlayback,prepareNext,playPreparedNext,playNext,recoverPlayback,openPlaybackAlternatives,openHistoryTitle,resumeRecent,startOverRecent:entry=>resumeRecent(entry,true),historyChanged(){renderNextUp();},settingsChanged(){preparations.clear();refreshPosterRatings();renderWatchlist();renderSearchHistory();renderNextUp();if(currentMeta&&$('title-dialog').open){updateWatchlistButton();if(currentMeta.type==='series')renderEpisodes(currentMeta);else renderMovieActions(currentMeta);renderTitleExtras();}},
     suspend(){preparations.clear();cancelPlayback();active=false;guestMode=false;document.body.classList.remove('search-mode');++catalogGeneration;catalogAbort?.abort();cancelTitle();clearTimeout(searchTimer);metas=[];nextSkip=null;currentMeta=null;$('catalog-grid').replaceChildren();$('title-content').replaceChildren();$('episode-area').replaceChildren();$('source-options').replaceChildren();if($('title-dialog').open)$('title-dialog').close();if($('source-dialog').open)$('source-dialog').close();}
   };
 }

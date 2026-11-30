@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { recommendSource, automaticSourceOrder, automaticCachedSourceOrder, browserPreparationCandidate, browserPreparationOptions, resolveAutomaticCachedSource, isAutomaticCandidateFailure, selectAutomaticVideoFile, filterSourcesByResolution, episodeQueue, sourceMatchesResolution, lowerResolutionOrder, recoverySourceOrder, boundedRecoverySourceOrder, sourceRecoveryKey, MAX_AUTOMATIC_SOURCE_ATTEMPTS, AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS, AUTOMATIC_SOURCE_TOTAL_TIMEOUT_MS, AUTOMATIC_SOURCE_CANDIDATES } from '../public/discover.js';
+import { recommendSource, automaticSourceOrder, automaticCachedSourceOrder, browserPreparationCandidate, browserPreparationOptions, resolveAutomaticCachedSource, isAutomaticCandidateFailure, selectAutomaticVideoFile, filterSourcesByResolution, episodeQueue, upcomingEpisodeLabel, sourceMatchesResolution, lowerResolutionOrder, recoverySourceOrder, boundedRecoverySourceOrder, sourceRecoveryKey, MAX_AUTOMATIC_SOURCE_ATTEMPTS, AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS, AUTOMATIC_SOURCE_TOTAL_TIMEOUT_MS, AUTOMATIC_SOURCE_CANDIDATES } from '../public/discover.js';
 import { parseSizeBytes } from '../public/source-client.js';
 import { normalizeIndexRows } from '../lib/source-lookup.mjs';
 
@@ -111,7 +111,12 @@ test('automatic playback stays bounded and never opens the technical source pick
   assert.ok(source.includes('AbortSignal.timeout(waitForPreparation?preparationTimeoutMs:initialTimeoutMs)'));
   assert.ok(source.includes('unattended?selectAutomaticVideoFile(result.files,source.deviceVideoSupport):result.files[0]'));
   assert.ok(!source.includes("if(e?.code==='NO_CACHED_BROWSER_SOURCE')await openOptions(meta,target,episodeName)"));
-  assert.ok(!source.includes('await openOptions('));
+  const automatic=source.split('  async function quickPlay(')[1]?.split('  async function ')[0];
+  const recovery=source.split('  async function recoverPlayback(')[1]?.split('  async function ')[0];
+  assert.ok(automatic&&!automatic.includes('openOptions('),'initial automatic playback must never open the source picker');
+  assert.ok(recovery&&!recovery.includes('openOptions('),'automatic recovery must never open the source picker');
+  assert.ok(source.includes("await openOptions(meta,target,context.episodeName||'',{recoveryContext:context,complete:true,refresh:true})"),
+    'the complete source picker is available only through the explicit recovery action');
   assert.equal(AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS,5000);
   assert.equal(AUTOMATIC_SOURCE_TOTAL_TIMEOUT_MS,18000);
   assert.equal(AUTOMATIC_SOURCE_CANDIDATES,8);
@@ -131,6 +136,16 @@ test('resolution filter supports exact 720/1080 and 4K alias',()=>{
 test('episode queue crosses seasons and skips unreleased episodes',()=>{
   const meta={id:'tt1234567',episodes:[{season:1,episode:1},{season:1,episode:2},{season:2,episode:1},{season:2,episode:2,released:'2099-01-01'}]};
   assert.deepEqual(episodeQueue(meta,{type:'series',season:1,episode:1},Date.parse('2026-01-01')).map(e=>[e.season,e.episode]),[[1,2],[2,1]]);
+});
+test('future release label uses the catalog calendar date and never invents a missing date',()=>{
+  const now=Date.parse('2026-11-29T22:00:00Z');
+  assert.equal(upcomingEpisodeLabel('2026-12-04T00:00:00.000Z',now),'Expected Dec 4, 2026');
+  assert.equal(upcomingEpisodeLabel('2026-11-29T23:00:00Z',now),'Expected Nov 29, 2026');
+  for(const value of [null,undefined,'','invalid','2026-11-28T00:00:00Z','2026-11-29T22:00:00Z'])assert.equal(upcomingEpisodeLabel(value,now),'');
+});
+test('manual playback of a future-dated episode can queue subsequent released episodes only',()=>{
+  const meta={id:'tt1234567',episodes:[{season:1,episode:1,released:'2099-01-01'},{season:1,episode:2,released:'2020-01-01'},{season:1,episode:3,released:'2099-01-02'}]};
+  assert.deepEqual(episodeQueue(meta,{type:'series',season:1,episode:1},Date.parse('2026-11-29')).map(e=>e.episode),[2]);
 });
 test('source size parser handles provider string sizes',()=>{
   assert.equal(parseSizeBytes('1.5 GB'),1500000000); assert.equal(parseSizeBytes('700 MiB'),700*1024**2); assert.equal(parseSizeBytes('bad'),null);

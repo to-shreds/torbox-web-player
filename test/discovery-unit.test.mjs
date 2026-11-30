@@ -290,9 +290,22 @@ test('series episode must exist in authoritative metadata', async () => {
   const { discovery: d } = fixture();
   await assert.rejects(registered(d, { target: { type: 'series', id: ID, season: 5, episode: 1 }, sources: [source] }), e => e.code === 'EPISODE_NOT_FOUND');
 });
-test('future episodes cannot start preparation', async () => {
-  const { discovery: d } = fixture(); d.catalog = { meta: async () => ({ episodes: [{ season: 1, episode: 1, released: '2099-01-01' }] }) };
-  await assert.rejects(registered(d, { target: { type: 'series', id: ID, season: 1, episode: 1 }, sources: [source] }), e => e.code === 'EPISODE_NOT_RELEASED');
+test('a future catalog date does not prevent exact cached episode preparation', async () => {
+  const filename='Fixture.S01E01.720p.H264.AAC.mp4';
+  const exactItem={...item,files:[{...item.files[0],name:filename}]};
+  const {discovery:d,calls}=fixture({find:async()=>exactItem,item:async()=>exactItem});
+  d.catalog={meta:async()=>({name:'Fixture',episodes:[{season:1,episode:1,released:'2099-01-01'}]})};
+  const selected={type:'series',id:ID,season:1,episode:1};
+  const id=await registered(d,{target:selected,sources:[{infoHash:HASH,behaviorHints:{filename,videoSize:100}}]});
+  const result=await d.prepare(id,'s',true);
+  assert.equal(result.state,'ready');assert.equal(result.file.id,'torrents:42:7');assert.deepEqual(result.target,selected);
+  assert.equal(calls.create,0);
+});
+test('future catalog episode with no matching sources reports normal no-sources state', async () => {
+  const {discovery:d,calls}=fixture();
+  d.catalog={meta:async()=>({episodes:[{season:1,episode:1,released:'2099-01-01'}]})};
+  const result=await d.register({target:{type:'series',id:ID,season:1,episode:1},sources:[]},'s');
+  assert.equal(result.state,'no_sources');assert.deepEqual(result.sources,[]);assert.equal(calls.create,0);
 });
 test('returned torrent identity must match the originally selected hash', async () => {
   const { discovery: d } = fixture({ item: async () => ({ ...item, hash: HASH2 }) }); const id = await registered(d);
