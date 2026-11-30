@@ -155,6 +155,32 @@ test('closing details cancels warm work without late preparation or playback',as
   assert.equal(fixture.control.prepareCalls,0);assert.equal(fixture.control.playbackCalls,0);
 });
 
+test('future release dates are readable and manual Play opens the exact episode despite the catalog date',async t=>{
+  const {page}=await pageFor(t);
+  const catalog=fixture.discovery.catalog,original=catalog.meta;
+  catalog.meta=async function(...args){
+    const meta=await original.apply(this,args);
+    if(meta.type!==target.type||meta.id!==target.id)return meta;
+    return {...meta,episodes:meta.episodes.map(e=>e.episode>=2?{...e,released:'2099-12-04T00:00:00.000Z'}:e)};
+  };
+  t.after(()=>{catalog.meta=original;});
+  await home(page);
+  await page.locator('#catalog-grid button').first().click();
+  const rows=page.locator('#episode-area .episode-row');
+  await rows.nth(1).waitFor();
+  assert.equal(await rows.first().locator('.episode-release-date').count(),0);
+  const row=rows.nth(1),date=row.locator('time');
+  assert.equal(await date.textContent(),'Expected Dec 4, 2099');
+  assert.equal(await date.getAttribute('datetime'),'2099-12-04T00:00:00.000Z');
+  assert.equal(await date.isVisible(),true);
+  assert.equal(await row.getByRole('button',{name:'Play',exact:true}).isEnabled(),true);
+  await row.getByRole('button',{name:'Play',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#playing-title').textContent.includes('S01E02')&&document.querySelector('#video-slot video')?.currentTime>0);
+  assert.equal(fixture.control.creates,0);
+  assert.equal(fixture.control.mediaFetches,0);
+  await page.locator('#video-slot video').evaluate(video=>{video.currentTime=112;});
+  assert.equal(await page.locator('#up-next-card').isVisible(),false);
+});
 test('next episode warms before the credits window and is reused during auto-next',async t=>{
   const {page}=await pageFor(t);await home(page);await playEpisode(page);
   fixture.control.lookupDelay=500;

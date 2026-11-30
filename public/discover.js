@@ -291,12 +291,18 @@ export async function resolveAutomaticCachedSource(list,target,resolution,{prepa
   }
   const error=new Error(NO_CACHED_BROWSER_SOURCE_MESSAGE);error.code='NO_CACHED_BROWSER_SOURCE';throw error;
 }
+// Catalog dates are advisory for manual selection; auto-next still respects them.
+export function upcomingEpisodeLabel(released, now = Date.now()) {
+  const timestamp = Date.parse(released);
+  if (!Number.isFinite(timestamp) || timestamp <= now) return '';
+  return 'Expected ' + new Intl.DateTimeFormat('en-US', {month:'short',day:'numeric',year:'numeric',timeZone:'UTC'}).format(timestamp);
+}
 export function episodeQueue(meta, target, now = Date.now()) {
   if (!meta || target?.type !== 'series' || !Array.isArray(meta.episodes)) return [];
-  const released = meta.episodes.filter(e => !e.released || Date.parse(e.released) <= now).sort((a,b)=>a.season-b.season||a.episode-b.episode);
-  const index = released.findIndex(e => e.season === target.season && e.episode === target.episode);
+  const ordered = [...meta.episodes].sort((a,b)=>a.season-b.season||a.episode-b.episode);
+  const index = ordered.findIndex(e => e.season === target.season && e.episode === target.episode);
   if (index < 0) return [];
-  return released.slice(index + 1).map(e => ({ type:'series', id:meta.id, season:e.season, episode:e.episode, name:e.name || `Episode ${e.episode}` }));
+  return ordered.slice(index + 1).filter(e => !e.released || Date.parse(e.released) <= now).map(e => ({ type:'series', id:meta.id, season:e.season, episode:e.episode, name:e.name || `Episode ${e.episode}` }));
 }
 export function lowerResolutionOrder(current, selected = 'auto') {
   const value = String(current || selected || '').toLowerCase();
@@ -818,7 +824,14 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         const shareButton=button('Share',()=>quickDriveShare(meta,target,episode.name,shareButton));shareButton.hidden=guestMode||typeof driveTest!=='function';shareButton.classList.add('advanced-only');
         const more=button('Options',()=>openOptions(meta,target,episode.name));more.setAttribute('aria-label',`More options for ${episode.name}`);more.classList.add('advanced-only');
         actions.append(playButton,shareButton,more);row.append(number,info,actions);
-        if(episode.released&&Date.parse(episode.released)>Date.now()){playButton.disabled=true;shareButton.disabled=true;more.disabled=true;row.classList.add('future');}
+        const upcoming=upcomingEpisodeLabel(episode.released);
+        if(upcoming){
+          row.classList.add('future');
+          const date=element('time',upcoming,'episode-release-date');
+          date.dateTime=new Date(episode.released).toISOString();
+          date.title='Expected release date from the catalog; actual availability may differ.';
+          info.append(date);
+        }
         list.append(row);
       }
     };
