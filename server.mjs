@@ -105,6 +105,7 @@ const publicFiles = new Map([
   ['/playback-errors.js', ['playback-errors.js', 'text/javascript; charset=utf-8']],
   ['/discover.js', ['discover.js', 'text/javascript; charset=utf-8']],
   ['/source-client.js', ['source-client.js', 'text/javascript; charset=utf-8']],
+  ['/external-playback.js', ['external-playback.js', 'text/javascript; charset=utf-8']],
   ['/discover.css', ['discover.css', 'text/css; charset=utf-8']],
   ['/password.js', ['password.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']]
@@ -579,6 +580,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
           } : {}) };
           if (!guestAllows(target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);
           result = await sourceLookup.lookup(target, { fast: url.searchParams.get('fast') === '1', complete: url.searchParams.get('complete') === '1', ...(url.searchParams.get('refresh') === '1' ? { refresh: true } : {}) });
+          if (url.searchParams.get('all') === '1') result = {...result,sources:result.allSources||result.sources,limited:result.limited===true};
         } else if (path === '/api/discover/sources' && method === 'POST') {
           const data = await discoveryBody(request);
           if (!guestAllows(data.target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);
@@ -609,7 +611,9 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         parseVideoId(data.videoId);
         if (session.guest && !session.allowedVideos?.has(data.videoId)) throw new AppError('GUEST_FORBIDDEN', 'This file was not selected through the shared title.', 403);
         const progressViewer = session.id + '/' + data.viewer;
-        const intent = progress.beginIntent(progressViewer);
+        const external = data.external === true;
+        if (external && session.guest) throw new AppError('GUEST_FORBIDDEN', 'External playback is available only to signed-in owners.', 403);
+        const intent = external ? null : progress.beginIntent(progressViewer);
         let stream;
         if (session.guest) {
           try {
@@ -630,13 +634,19 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
           }
         } else stream = await activeProvider.resolveForRelay(data.videoId);
         const container = browserContainerHints(stream.file);
-        if (container.browserUnsupported) {
+        if (!external && container.browserUnsupported) {
           console.log(JSON.stringify({ event: 'media_playback_rejected', code: 'BROWSER_CONTAINER_UNSUPPORTED', container: container.container }));
           throw new AppError('BROWSER_CONTAINER_UNSUPPORTED', `${container.container.toUpperCase()} files cannot play in Android Chrome. Choose an MP4 or WebM source.`, 415);
         }
-        if (!progress.isCurrent(progressViewer, intent)) throw new AppError('PLAYBACK_SUPERSEDED', 'A newer playback request replaced this one.', 409);
+        if (!external && !progress.isCurrent(progressViewer, intent)) throw new AppError('PLAYBACK_SUPERSEDED', 'A newer playback request replaced this one.', 409);
         if (!sessions.read(sessionToken)) throw new AppError('LOGIN_REQUIRED', 'This session has been revoked.', 401);
         if (session.partyGuest && !samePartyMedia(stream.mediaIdentity, partyAccess(session).room.media.identity)) throw new AppError('WATCH_PARTY_MEDIA_MISMATCH', 'The host’s selected file changed. Ask them to create a new watch party.', 409);
+        // Preparing a handoff must not replace the current browser playback lease.
+        if (external) {
+          const url = validatedPlaybackUrl(stream.upstreamUrl, mediaHosts);
+          const mediaToken = mediaTickets.create(session.id, data.videoId, url, stream.file);
+          return json(response, 200, { file: stream.file, mediaUrl: `/media/${mediaToken}`, delivery: 'direct', conversion: false, exposesTorBoxToken: true, external: true, progress: progress.read(progressViewer, data.videoId) });
+        }
         const lease = progress.start(progressViewer, data.videoId, { reset: data.startOver === true, sessionId: session.id });
         const mediaToken = mediaTickets.create(session.id, data.videoId, stream.upstreamUrl, stream.file);
         const playbackProof = session.guest && !session.partyGuest ? null : watchParties.issuePlayback(session.id, stream.file, stream.mediaIdentity);

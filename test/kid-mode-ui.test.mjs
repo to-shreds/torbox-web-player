@@ -28,8 +28,12 @@ test('Kid Mode persists viewer choice and gates protected actions',async()=>{
 
 test('playback is checked before starting and actual advancing playback is consumed',async()=>{
   const app=await read('../public/app.js');
-  const gate=app.indexOf('const block=canStartKidPlayback(viewer,playbackContext)');
-  const api=app.indexOf("api('/api/playback'");
+  const start=app.indexOf('async function startPlayback(');
+  const gate=app.indexOf('const block=canStartKidPlayback(viewer,playbackContext)',start);
+  const api=app.indexOf("api('/api/playback'",start);
+  const ext=app.slice(app.indexOf('async function prepareExternalPlayback('),app.indexOf('function openActiveExternally('));
+  assert.ok(ext.indexOf('!canExternalPlayback()')>=0&&ext.indexOf('!canExternalPlayback()')<ext.indexOf("api('/api/playback'"));
+  assert.match(app,/function canExternalPlayback\(\)\{\s*return [^;]*!guestMode[^;]*!kidEnabled\(\)[^;]*!watchParty/s);
   assert.ok(gate>=0&&api>=0&&gate<api);
   assert.match(app,/consumeKidPlayback\(context\.viewer,context\.playbackContext,seconds/);
   assert.match(app,/media>Math\.max\(15,wall\*rate\*3\+5\)/);
