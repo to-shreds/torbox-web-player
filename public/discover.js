@@ -81,6 +81,7 @@ export const SOURCE_FILTER_FIELDS = Object.freeze([
   ['subtitles','Subtitles'],['availability','TorBox availability'],['history','Browser history'],['provider','Source index']
 ]);
 const UNKNOWN='Unknown';
+const manualSize=source=>Number.isFinite(source.exactFileSize)&&source.exactFileSize>0?source.exactFileSize:source.size;
 const uniqueValues=values=>[...new Set(values.filter(Boolean))];
 export function manualSourceMetadata(source={}){
   const name=[source.filename,source.title,source.label].filter(Boolean).join(' ');
@@ -108,10 +109,12 @@ export function manualSourceMetadata(source={}){
   return values;
 }
 export function filterManualSources(rows, filters={}){
-  const q=String(filters.query||'').trim().toLowerCase(), max=Number(filters.maxMB), min=Number(filters.minSeeders);
+  const q=String(filters.query||'').trim().toLowerCase(), max=Number(filters.maxMB), minSize=Number(filters.minMB), min=Number(filters.minSeeders);
   const matching=rows.filter(source=>{
     if(q&&!String([source.title,source.filename,source.label].filter(Boolean).join(' ')).toLowerCase().includes(q))return false;
-    if(max>0&&(!Number.isFinite(source.size)||source.size>max*1e6))return false;
+    const size=manualSize(source);
+    if(max>0&&(!Number.isFinite(size)||size>max*1e6))return false;
+    if(minSize>0&&(!Number.isFinite(size)||size<minSize*1e6))return false;
     if(min>0&&(!Number.isFinite(source.seeders)||source.seeders<min))return false;
     const data=manualSourceMetadata(source);
     return SOURCE_FILTER_FIELDS.every(([key])=>!filters[key]?.length||filters[key].some(value=>data[key].includes(value)));
@@ -119,8 +122,8 @@ export function filterManualSources(rows, filters={}){
   const compare=(a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true,sensitivity:'base'});
   const sort=filters.sort||'recommended';
   if(sort==='size-small'||sort==='size-large'||sort==='seeders'){
-    const field=sort==='seeders'?'seeders':'size',dir=sort==='size-small'?1:-1;
-    return matching.sort((a,b)=>Number.isFinite(a[field])&&Number.isFinite(b[field])?dir*(a[field]-b[field]):Number.isFinite(a[field])?-1:Number.isFinite(b[field])?1:0);
+    const value=sort==='seeders'?source=>source.seeders:manualSize,dir=sort==='size-small'?1:-1;
+    return matching.sort((a,b)=>Number.isFinite(value(a))&&Number.isFinite(value(b))?dir*(value(a)-value(b)):Number.isFinite(value(a))?-1:Number.isFinite(value(b))?1:0);
   }
   if(sort==='name')return matching.sort((a,b)=>compare(a.title||a.filename,b.title||b.filename));
   if(SOURCE_FILTER_FIELDS.some(([key])=>key===sort))return matching.sort((a,b)=>{const x=manualSourceMetadata(a)[sort][0],y=manualSourceMetadata(b)[sort][0];return x===UNKNOWN&&y!==UNKNOWN?1:y===UNKNOWN&&x!==UNKNOWN?-1:compare(x,y);});
@@ -760,7 +763,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity,
   }
 
   async function quickPlay(meta,target,episodeName='',trigger,overrides={},{refresh=false}={}){
-    if(canExternalPlayback()&&externalPreference()==='ask'){await openOptions(meta,target,episodeName,{refresh,overrides});return false;}
+    if(canExternalPlayback()&&externalPreference()==='ask'){cancelPlayback();await openOptions(meta,target,episodeName,{refresh,overrides});return false;}
     const action=playbackActions.begin();
     const bounded=ms=>AbortSignal.any([action.signal,AbortSignal.timeout(ms)]);
     const original=trigger?.textContent;if(trigger){trigger.disabled=true;trigger.textContent='Opening…';}
@@ -797,6 +800,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity,
       const moved=await play(result.file,context);if(!moved)resumeActivity?.hide?.();return moved;
     }catch(e){if(!action.current())return false;action.finish();registered=e.registered||registered;
       resumeActivity?.hide?.();
+      if(canExternalPlayback()&&['default','vlc','mpv'].includes(externalPreference())){message('detail-message',e.message,true);await openOptions(meta,target,episodeName,{refresh,overrides});return false;}
       if(isRecoverableSourceFailure(e)&&await ensureFallbackTitle(meta,target)&&renderPlaybackFallback(meta,target,episodeName,resolution,registered?.sources||[],overrides,e)){
         message('detail-message','Playback needs another check. See the options below.');
         return false;
@@ -955,7 +959,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity,
         node.addEventListener('input',()=>{filters()[key]=node.value;drawRows();});
         wrap.append(node);fields.append(wrap);
       };
-      input('query','Torrent or file name');input('maxMB','Maximum size (MB)','number');input('minSeeders','Minimum seeders','number');
+      input('query','Torrent or file name');input('minMB','Minimum size (MB)','number');input('maxMB','Maximum size (MB)','number');input('minSeeders','Minimum seeders','number');
       const sortLabel=element('label','Sort by'),sort=element('select');
       for(const [value,label] of [['recommended','Recommended order'],['name','Name'],['size-small','Size (smallest first)'],['size-large','Size (largest first)'],['seeders','Seeders (most first)'],...SOURCE_FILTER_FIELDS]){
         const option=element('option',label);option.value=value;sort.append(option);
@@ -997,10 +1001,10 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity,
         nameCell.append(element('strong',source.title,'source-title-cell'));
         if(source.filename&&source.filename!==source.title)nameCell.append(element('small',source.filename,'source-name-detail'));
         const details=element('td','','source-details-cell');
-        details.append(element('div',[formatBytes(source.size),data.resolution.join('/'),data.language.join(' / '),data.audio.join(' / '),data.availability.join(' / ')].join(' · '),'source-main-meta'));
+        details.append(element('div',[formatBytes(manualSize(source))+(source.exactFileSize?' file':' reported'),data.resolution.join('/'),data.language.join(' / '),data.audio.join(' / '),data.availability.join(' / ')].join(' · '),'source-main-meta'));
         const more=element('details','','source-technical'),technical=element('dl');more.append(element('summary','Technical details'));
         for(const [key,label] of SOURCE_FILTER_FIELDS){technical.append(element('dt',label),element('dd',data[key].join(' / ')));}
-        technical.append(element('dt','Reported size'),element('dd',formatBytes(source.size)+' (may describe a pack)'),element('dt','Seeders'),element('dd',Number.isSafeInteger(source.seeders)?String(source.seeders):UNKNOWN));
+        technical.append(element('dt','Exact file size'),element('dd',source.exactFileSize?formatBytes(source.exactFileSize):UNKNOWN),element('dt','Reported source size'),element('dd',formatBytes(source.size)+' (may describe a pack)'),element('dt','Seeders'),element('dd',Number.isSafeInteger(source.seeders)?String(source.seeders):UNKNOWN));
         more.append(technical);details.append(more);
         const action=element('td','','source-row-actions');
         const current=currentPlaybackSource(source,recoveryContext);

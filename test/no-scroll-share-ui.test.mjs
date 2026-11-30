@@ -2,17 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-test('mobile source chooser pages compactly and remains reachable in landscape',async()=>{
+test('mobile source chooser displays all filtered rows and remains scrollable in landscape',async()=>{
   const [js,css]=await Promise.all([
     readFile(new URL('../public/discover.js',import.meta.url),'utf8'),
     readFile(new URL('../public/discover.css',import.meta.url),'utf8')
   ]);
-  assert.ok(js.includes("pageSize=compact?3:6"));
-  assert.ok(js.includes("visible.filter(source=>source.id!==best?.id)"));
-  assert.ok(css.includes("#source-dialog{overflow:hidden"));
-  assert.ok(css.includes("@media(max-height:700px)"));
-  assert.ok(css.includes("#source-dialog{overflow-x:hidden;overflow-y:auto"));
-  assert.ok(css.includes(".source-table-wrap{overflow:hidden"));
+  assert.ok(!js.includes("pageSize=compact?3:6"));
+  assert.ok(js.includes("for(const source of visible)"));
+  assert.ok(js.includes("filterManualSources(list,filters())"));
+  assert.ok(css.includes("#source-dialog{overflow-y:auto;max-height:92dvh}"));
+  assert.ok(css.includes("@media(max-width:620px),(max-height:500px)"));
+  assert.ok(css.includes(".source-browser-results .source-table .filename{max-width:none}"));
 });
 
 test('owner Share buttons route to Drive while guests do not get them',async()=>{

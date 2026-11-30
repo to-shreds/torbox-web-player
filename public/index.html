@@ -219,7 +219,7 @@
   <p>The link streams through TorBox, not peer-to-peer torrenting. Only open it in a trusted video app: the CDN redirect may expose your TorBox account key. The private playback ticket expires and is not for sharing.</p>
   <label>Video player<select id="external-player-select"><option value="default">Default video app</option><option value="vlc">VLC</option><option value="mpv">mpv</option></select></label>
   <div class="external-actions"><a class="primary external-launch" id="external-android-open" role="button" rel="noreferrer">Open video player</a><button type="button" id="external-copy">Copy private streaming link</button></div>
-  <input type="text" id="external-copy-value" readonly hidden aria-label="Private streaming link">
+  <input type="text" id="external-copy-value" readonly hidden aria-label="Private streaming link"><button id="external-copy-confirm" type="button" hidden>Continue externally</button>
   <p id="external-message" role="status" aria-live="polite"></p>
   <p class="muted">If the app does not launch, paste the link into its Open network stream option. Browser playback history cannot automatically track progress in another app.</p>
 </dialog>

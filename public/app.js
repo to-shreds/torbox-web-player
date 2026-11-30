@@ -29,6 +29,7 @@ $('viewer').value = viewer;
 function kidEnabled(){return !guestMode&&getKidProfile(viewer).enabled===true;}
 function applyInterfaceMode(){
   const kid=kidEnabled(),full=!kid&&getSettings().interfaceMode==='full';
+  if(kid){for(const id of ['external-dialog','external-return-dialog'])if($(id)?.open)$(id).close();}
   document.body.classList.toggle('mode-full',full);document.body.classList.toggle('mode-simple',!full);document.body.classList.toggle('kid-mode',kid);
   const badge=$('kid-mode-badge');if(badge){badge.hidden=!kid;badge.title=kid?formatKidUsage(getKidProfile(viewer)):'';}
 }
@@ -87,7 +88,7 @@ function showExternalOffer(url,context,position,duration){
   $('external-title').textContent=context.title+(context.episodeName?' · '+context.episodeName:'');
   $('external-start-position').textContent='Starting position: '+formatResumeTime(externalOffer.position)+' (player support varies).';
   $('external-player-select').value=['vlc','mpv','default'].includes(preference)?preference:'default';
-  $('external-copy-value').hidden=true;$('external-copy-value').value='';
+  $('external-copy-value').hidden=true;$('external-copy-value').value='';$('external-copy-confirm').hidden=true;
   text('external-message','');
   $('external-android-open').hidden=!/Android/i.test(navigator.userAgent||'');
   updateExternalOfferLink();
@@ -141,12 +142,13 @@ $('external-copy').addEventListener('click',async()=>{
   }catch{
     if(externalOffer!==offer||!canExternalPlayback())return;
     const input=$('external-copy-value');input.value=link;input.hidden=false;input.focus();input.select();
-    if(beginExternalSession())text('external-message','Copy this private link and open it in your video player.');
+    text('external-message','Copy this private link, then choose Continue externally before switching to your video player.');$('external-copy-confirm').hidden=false;
   }
 });
+$('external-copy-confirm').addEventListener('click',()=>{if(beginExternalSession())text('external-message','Open the copied link in your trusted player.');});
 $('close-external').addEventListener('click',()=>$('external-dialog').close());
 $('external-dialog').addEventListener('close',()=>{
-  externalOffer=null;$('external-android-open').removeAttribute('href');$('external-copy-value').value='';$('external-copy-value').hidden=true;
+  externalOffer=null;$('external-android-open').removeAttribute('href');$('external-copy-value').value='';$('external-copy-value').hidden=true;$('external-copy-confirm').hidden=true;
 });
 function markExternalHidden(){
   const row=getExternalPending();if(row&&row.viewer===viewer&&!row.hidden)saveExternalPending({...row,hidden:true});
@@ -477,7 +479,7 @@ async function adoptPartySession(result){
   sessionStorage.setItem('torbox-party-session',result.sessionToken);
   sessionToken=result.sessionToken;csrf=result.csrf;partyGuestMode=true;enterGuestUi();document.body.classList.add('party-guest-mode');
   enterPartyLobby();
-  for(const id of ['title-dialog','source-dialog','quick-actions-dialog','settings-dialog','drive-dialog'])if($(id)?.open)$(id).close();
+  for(const id of ['title-dialog','source-dialog','quick-actions-dialog','settings-dialog','drive-dialog','external-dialog','external-return-dialog'])if($(id)?.open)$(id).close();
 }
 async function exitPartySession(notice='You left the watch party.'){
   if(partyExitPromise)return partyExitPromise;
