@@ -253,3 +253,6 @@ main{max-width:1160px;padding:1rem clamp(.8rem,3vw,2rem) 3rem}.workspace-bar{dis
 .external-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin:.6rem 0}
 .external-launch{display:inline-flex;align-items:center;justify-content:center;padding:.55rem .8rem;border-radius:8px;text-decoration:none;border:1px solid #458b82;background:#245a54;color:white}
 #external-copy-value{width:100%}
+
+/* Keep Options, watch party, fullscreen and PiP together even on phones. */
+.player-source-bar{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:.4rem;margin:0 0 .45rem}.player-source-bar button{min-height:32px;padding:.3rem .55rem;font-size:.72rem}.player-source-bar:has(button:disabled):has(#player-external[hidden]){display:none}

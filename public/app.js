@@ -682,8 +682,8 @@ async function saveProgress(context = active, keepalive = false) {
   const seq = ++context.seq;
   try {
     const result = await api('/api/progress', { method: 'PUT', keepalive, background:true, timeoutMs:4000, data: { viewer: context.viewer, videoId: context.file.id, leaseId: context.leaseId, seq, position, duration } });
-    if (!result.saved && active === context) text('player-message', 'Local resume is saved, but the temporary server progress lease was replaced.', true);
-  } catch { if (active === context) text('player-message', 'Playback continues. Resume is saved on this device.', false); }
+    if (!result.saved && active === context && !context.recovering) text('player-message', 'Local resume is saved, but the temporary server progress lease was replaced.', true);
+  } catch { if (active === context && !context.recovering) text('player-message', 'Playback continues. Resume is saved on this device.', false); }
 }
 function hideUpNextCard(){
   $('up-next-card').hidden=true;$('play-next-now').disabled=false;$('watch-credits').disabled=false;
@@ -971,7 +971,7 @@ async function startPlayback(file, playbackContext = null) {
       text('player-message', reason==='audio'?`No sound from this version in this browser. Checking version ${checking} for sound…`:reason === 'buffer' ? 'Buffering · trying another source (maximum 3 total)…' : 'Stream failed · trying another source (maximum 3 total)…');
       context.lastRecoveryReason=reason;
       if(playbackContext)playbackContext.recoveryError='';
-      const moved = playbackContext ? await discoveryUI.recoverPlayback(playbackContext,{signal:context.eventAbort.signal}) : false;
+      const moved = playbackContext ? await discoveryUI.recoverPlayback(playbackContext,{signal:context.eventAbort.signal,onProgress:stage=>{if(active===context){setPlaybackHealth('Preparing version',stage);text('player-message',stage);}}}) : false;
       if (moved) return;
       if (active !== context) return;
       const attempts=Math.max(1,new Set(playbackContext?.recoveryTried||[]).size);
@@ -979,10 +979,12 @@ async function startPlayback(file, playbackContext = null) {
       context.recovering = false; hideResumeOverlay();
       if(reason==='audio'){
         // Report what was actually checked; never claim nothing exists while
-        // untried cached versions remain.
+        // untried versions remain, regardless of their cache status.
         let summary=attempts===1?'This version plays without sound in this browser.':`Checked ${attempts} versions; none had sound this browser can play.`;
         if(playbackContext?.recoveryError==='SLOW_DOWN')summary+=' TorBox preparation is limited to a few versions per minute. Wait a moment, then check more.';
-        summary+=remaining>0?` ${remaining} more cached version${remaining===1?' is':'s are'} available to check.`:' No more cached versions remain. Find other versions to search beyond the cached copies.';
+        if(playbackContext?.recoveryError==='PREPARATION_PENDING'||playbackContext?.recoveryError==='CREATE_UNCERTAIN')summary+=' TorBox has not finished confirming or preparing the alternative. It may still be downloading; check its status in Browse all versions.';
+        else if(playbackContext?.recoveryError&&playbackContext.recoveryError!=='SLOW_DOWN')summary+=' The alternative could not be prepared. Try again or browse all versions.';
+        summary+=remaining>0?` ${remaining} more version${remaining===1?' is':'s are'} available to check.`:' No more compatible versions were found in the current results. Find other versions to refresh the search.';
         setPlaybackHealth('No sound',summary);text('player-message',summary,true);
         const more=$('player-more-versions');more.textContent=remaining>0?`Check more versions (${remaining})`:'Find other versions';more.hidden=false;
         return;
@@ -1000,6 +1002,7 @@ async function startPlayback(file, playbackContext = null) {
       if(active!==context||context.recovering||!playbackContext)return;
       if(context.lastRecoveryReason!=='audio'||!(playbackContext.recoveryRemaining>0)){context.browseAllVersions();return;}
       playbackContext.recoveryAllowance=Math.max(1,new Set(playbackContext.recoveryTried||[]).size)+MORE_AUDIO_RECOVERY_ATTEMPTS;
+      playbackContext.recoveryUncachedAllowance=new Set(playbackContext.recoveryUncachedTried||[]).size+1;
       void recover('audio');
     };
     const checkAudio = () => {
@@ -1013,7 +1016,7 @@ async function startPlayback(file, playbackContext = null) {
       setPlaybackHealth('Buffering','Waiting for the current stream…');clearBuffer(); context.bufferTimer = setTimeout(() => recover('buffer'), getSettings().bufferSeconds * 1000);
     };
     listen('loadedmetadata', () => {
-      if (active !== context) return;
+      if (active !== context || context.recovering) return;
       const local = playbackContext ? recentForContext(playbackContext) : null;
       const remotePercent=playbackContext?.forceStartOver?0:trakt.remotePercent(playbackContext?.current,context.viewer);
       const remotePosition=Number.isFinite(video.duration)?video.duration*remotePercent/100:0;
@@ -1030,6 +1033,9 @@ async function startPlayback(file, playbackContext = null) {
       video.play().catch(error => { if (active === context && error.name === 'NotAllowedError') {clearTimeout(context.startupTimer);hideResumeOverlay();text('player-message', 'Tap play');} });
     });
     listen('playing', () => { if (active === context) {
+      // The old media element remains visible while TorBox prepares another
+      // copy. Native Play must not clear the in-flight recovery guard.
+      if(context.recovering){video.pause();return;}
       context.started = true; context.recovering = false; clearTimeout(context.startupTimer); hideResumeOverlay(); clearBuffer(); hidePauseCard(); void refreshWakeLockForPlayback(context); if(!context.sleepTimer)armSleepTimer(context); armStillWatchingTimer(); context.kidLastAt=Date.now();context.kidLastPosition=Number.isFinite(video.currentTime)?video.currentTime:0;if(!context.kidTimer)context.kidTimer=setInterval(()=>tickKidUsage(context),5000); setPlaybackHealth('Playing','Video is playing. Checking audio decoding…'); text('player-message', '');trakt.playing(context);checkAudio();
       clearTimeout(context.healthyTimer);if(!context.partyGuest&&getSettings().autoLearnSources&&playbackContext?.sourceInfo&&!context.sourceLearned)context.healthyTimer=setTimeout(()=>{if(active===context&&!context.recovering&&!video.paused&&video.currentTime>5&&(context.audioConfirmed||context.audioCheck.state==='decoded')){rememberSourceSuccess(playbackContext.current,playbackContext.sourceInfo);context.sourceLearned=true;setHealthSource(context);}},15000);
     } });
@@ -1084,14 +1090,14 @@ async function rejectCurrentSource(){
   setSourceBad(playback.current,source,true);
   setPlaybackHealth('Recovering','Source blocked on this device. Finding another source…');
   await saveProgress(context);if(active!==context||generation!==playGeneration)return;
-  context.video.pause();const moved=await discoveryUI.recoverPlayback(playback,{signal:context.eventAbort.signal});
+  context.video.pause();const moved=await discoveryUI.recoverPlayback(playback,{signal:context.eventAbort.signal,manual:true,onProgress:stage=>{if(active===context){setPlaybackHealth('Preparing version',stage);text('player-message',stage);}}});
   if(!moved&&active===context){context.recovering=false;setPlaybackHealth('Needs attention','No acceptable alternative source was found.');text('player-message','That source is now avoided, but no automatic alternative was available.',true);}
 }
 $('health-sound-good').addEventListener('click',()=>{const p=active?.playbackContext;if(!p?.sourceInfo||active.recovering)return;active.audioConfirmed=true;if(!active.partyGuest){setAudioFeedback(p.current,p.sourceInfo,'good');rememberSourceSuccess(p.current,p.sourceInfo);active.sourceLearned=true;}setPlaybackHealth('Playing','Sound confirmed on this device.');});
 $('health-source-bad').addEventListener('click',()=>rejectCurrentSource());
 
 // This deliberate menu replaces the risky one-tap rejection controls. Manual
-// changes reuse cached-only preparation, exact episode checks and the same
+// changes prefer cached preparation, preserve exact episode checks and the same
 // video element/position. A failed search does not poison source memory.
 $('player-version-toggle').addEventListener('click',()=>{
   const context=active,menu=$('player-version-menu'),toggle=$('player-version-toggle');
@@ -1127,15 +1133,15 @@ async function changePlayerVersion(){
   void saveProgress(context);
   context.video.pause();
   updatePlayerVersionActions();
-  setPlaybackHealth('Changing version','Checking a different cached source…');
-  text('player-message','Finding another cached version. Your playback position is saved.');
-  const moved=await discoveryUI.recoverPlayback(playback,{signal:context.eventAbort.signal,manual:true});
+  setPlaybackHealth('Changing version','Checking a different source…');
+  text('player-message','Finding another version. Your playback position is saved.');
+  const moved=await discoveryUI.recoverPlayback(playback,{signal:context.eventAbort.signal,manual:true,onProgress:stage=>{if(active===context){setPlaybackHealth('Preparing version',stage);text('player-message',stage);}}});
   if(moved){if(avoid)setSourceBad(playback.current,source,true);return;}
   if(active!==context)return;
   context.recovering=false;updatePlayerVersionActions();
   const remaining=Math.max(0,Number(playback.recoveryRemaining)||0);
   const limited=playback.recoveryError==='SLOW_DOWN';
-  const notice=limited?'TorBox is limiting version checks. Try again shortly.':remaining>0?'Other cached versions may still be available. Tap New version again to keep checking.':'No other cached version could be opened.';
+  const notice=limited?'TorBox is limiting version checks. Try again shortly.':['PREPARATION_PENDING','CREATE_UNCERTAIN'].includes(playback.recoveryError)?'TorBox has not finished preparing the alternative. Check its status in Browse all versions.':playback.recoveryError&&playback.recoveryError!=='NO_CACHED_BROWSER_SOURCE'?'The alternative could not be prepared. Try again or browse all versions.':remaining>0?'Other versions may still be available. Tap New version again to keep checking.':'No other compatible version could be opened from the current results. Browse all versions to refresh the search.';
   setPlaybackHealth('Current version retained',notice);
   text('player-message',notice+' The original version was not blocked.',true);
   if(wasPlaying)context.video.play().catch(()=>text('player-message',notice+' Tap play to continue.',true));
