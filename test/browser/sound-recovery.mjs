@@ -151,6 +151,23 @@ test('New version can prepare a non-cached copy and keeps the playback position'
   assert.ok((await videoState(page)).time>=before-.5);
 });
 
+test('closing the player while an uncached replacement is preparing cancels the obsolete playback switch',async t=>{
+  const {page,fixture,played,prepares}=await setup(t,[
+    ['Fixture.Show.S01E01.One.WEBRip.x264-AAA.mp4','eac3'],
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false],
+  ],{allowUncached:true});
+  await page.waitForFunction(()=>/TorBox is preparing this version.*45%/.test(document.querySelector('#player-message').textContent),null,{timeout:60000});
+  // A native play attempt must not dismiss the active preparation guard.
+  await page.locator('#video-slot video').evaluate(video=>{void video.play().catch(()=>{});});
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.paused);
+  await page.locator('#close-player').click();
+  await page.waitForFunction(()=>!document.querySelector('#player').open);
+  await page.waitForTimeout(4200);
+  assert.equal(fixture.control.playbackCalls,1);assert.equal(played.length,1);
+  assert.deepEqual(prepares.map(body=>body.onlyCached),[true,false]);
+  assert.equal(await page.locator('#player').evaluate(dialog=>dialog.open),false);
+});
+
 test('Options switches rejected cached versions repeatedly, keeps position, and remembers avoided copies', async t => {
   const releases=['AAA','BBB','CCC','DDD','EEE'].map(group => [`Fixture.Show.S01E01.One.720p.H264.AAC-${group}.mkv`, 'aac']);
   const { page, fixture, played, prepares } = await setup(t, releases);

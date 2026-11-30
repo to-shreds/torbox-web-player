@@ -1069,7 +1069,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       }catch(error){
         if(signal?.aborted||!active)return false;
         skip(best);
-        context.recoveryError=error?.code||(['TimeoutError','AbortError'].includes(error?.name)||/still preparing/i.test(error?.message||'')?'PREPARATION_PENDING':'RECOVERY_FAILED');
+        context.recoveryError=error?.code==='CACHED_SOURCE_NOT_READY'||['TimeoutError','AbortError'].includes(error?.name)||/still preparing/i.test(error?.message||'')?'PREPARATION_PENDING':error?.code||'RECOVERY_FAILED';
         return false;
       }finally{clearInterval(timer);}
     }catch(error){if(!signal?.aborted)context.recoveryError=String(error?.code||'RECOVERY_FAILED');}
