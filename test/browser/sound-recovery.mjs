@@ -133,6 +133,24 @@ test('silent cached playback automatically prepares one uncached AAC version, sh
   assert.equal(state.more,false);
 });
 
+test('New version can prepare a non-cached copy and keeps the playback position',async t=>{
+  const {page,fixture,played,prepares}=await setup(t,[
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-AAA.mkv','aac'],
+    ['Fixture.Show.S01E01.One.720p.H264.AAC-HHH.mkv','aac',false],
+  ],{allowUncached:true});
+  await page.waitForFunction(()=>document.querySelector('#video-slot video')?.currentTime>.5);
+  await page.locator('#video-slot video').evaluate(video=>video.pause());
+  const before=(await videoState(page)).time;
+  await page.locator('#player-version-toggle').click();
+  await page.locator('#player-new-version').click();
+  await page.waitForFunction(()=>/TorBox is preparing this version.*45%/.test(document.querySelector('#player-message').textContent),null,{timeout:30000});
+  await page.waitForFunction(()=>{const video=document.querySelector('#video-slot video');return /HHH/.test(document.querySelector('#playing-title').textContent)&&video?.readyState>=1&&!video.seeking;},null,{timeout:60000});
+  assert.deepEqual(played.map(name=>/-(\w{3})\./.exec(name)[1]),['AAA','HHH']);
+  assert.equal(fixture.control.creates,1);
+  assert.deepEqual(prepares.map(body=>body.onlyCached),[true,false]);
+  assert.ok((await videoState(page)).time>=before-.5);
+});
+
 test('Options switches rejected cached versions repeatedly, keeps position, and remembers avoided copies', async t => {
   const releases=['AAA','BBB','CCC','DDD','EEE'].map(group => [`Fixture.Show.S01E01.One.720p.H264.AAC-${group}.mkv`, 'aac']);
   const { page, fixture, played, prepares } = await setup(t, releases);
