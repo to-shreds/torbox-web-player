@@ -1015,7 +1015,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity,
           playButton.disabled=state.loading||state.selecting||source.memoryBad||source.memoryAudio==='bad';action.append(playButton);
         }
         if(canExternalPlayback()){
-          const external=button(source.cached===true?'External player':'Prepare & open externally',()=>void selectSource(source,true));external.disabled=state.loading||state.selecting;action.append(external);
+          const external=button(source.cached===true?'Open externally':'Prepare & open externally',()=>void selectSource(source,true));external.disabled=state.loading||state.selecting;action.append(external);
         }
         if(!guestMode&&!document.body.classList.contains('kid-mode')){
           const avoided=source.memoryBad||source.memoryAudio==='bad';

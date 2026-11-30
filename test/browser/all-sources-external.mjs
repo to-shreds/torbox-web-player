@@ -42,7 +42,7 @@ test('all sources expands past forty, filters without changing settings, and pre
   assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('torbox-settings-v1')).resolution),'720p');
   const row=page.locator('.source-table tbody tr').filter({hasText:'480p.DVDRip.XviD.AVI'});
   assert.equal(await row.getByRole('button',{name:'Not playable in browser'}).isDisabled(),true);
-  await row.getByRole('button',{name:'External player',exact:true}).click();
+  await row.getByRole('button',{name:'Open externally',exact:true}).click();
   await page.locator('#external-dialog').waitFor({state:'visible'});
   const href=await page.locator('#external-android-open').getAttribute('href');
   assert.match(href,/^intent:\/\/fixture-player\.invalid\/media\/[A-Za-z0-9_-]{43}#Intent;/);

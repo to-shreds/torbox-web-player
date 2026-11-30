@@ -105,6 +105,7 @@ const publicFiles = new Map([
   ['/playback-errors.js', ['playback-errors.js', 'text/javascript; charset=utf-8']],
   ['/discover.js', ['discover.js', 'text/javascript; charset=utf-8']],
   ['/source-client.js', ['source-client.js', 'text/javascript; charset=utf-8']],
+  ['/external-playback.js', ['external-playback.js', 'text/javascript; charset=utf-8']],
   ['/discover.css', ['discover.css', 'text/css; charset=utf-8']],
   ['/password.js', ['password.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']]
