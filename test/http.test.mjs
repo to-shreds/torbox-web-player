@@ -99,3 +99,15 @@ test('owner direct redirect can carry the account key without returning it in pl
   const media=await call(playback.mediaUrl,{redirect:'manual'});
   assert.equal(media.status,307);assert.equal(media.headers.get('location'),'https://store.tb-cdn.io/fixture?token=fixture-master-key');
 });
+
+test('explicit owner external playback can hand off AVI without replacing the existing browser lease or relaying media',async t=>{
+  const providerExtra={resolveForRelay:async videoId=>({upstreamUrl:'https://store.tb-cdn.io/fixture?token=fixture-master-key',file:{id:videoId,title:videoId==='torrents:1:0'?'Fixture.mp4':'Fixture.avi',mime:videoId==='torrents:1:0'?'video/mp4':'video/x-msvideo'}})};
+  const {call,login}=await fixture(t,{providerExtra}),auth=await login();
+  const data={viewer:'viewer-1',videoId:'torrents:1:0'};
+  const existing=await (await call('/api/playback',{...auth,method:'POST',data})).json();
+  const external=await call('/api/playback',{...auth,method:'POST',data:{...data,videoId:'torrents:2:0',external:true}});
+  assert.equal(external.status,200);const body=await external.json();assert.equal(body.external,true);assert.equal(body.leaseId,undefined);assert.ok(!JSON.stringify(body).includes('fixture-master-key'));
+  const saved=await call('/api/progress',{...auth,method:'PUT',data:{...data,leaseId:existing.leaseId,seq:1,position:45,duration:100}});assert.equal((await saved.json()).saved,true);
+  const media=await call(body.mediaUrl,{redirect:'manual',headers:{Range:'bytes=0-0'}});assert.equal(media.status,307);assert.equal(media.headers.get('x-media-delivery'),'direct');
+  const browser=await call('/api/playback',{...auth,method:'POST',data:{...data,videoId:'torrents:2:0'}});assert.equal(browser.status,415);
+});

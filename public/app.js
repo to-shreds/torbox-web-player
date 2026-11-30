@@ -118,7 +118,7 @@ async function prepareExternalPlayback(file,context,{signal}={}){
   const position=Number.isFinite(context.recoveryPosition)?Math.max(0,context.recoveryPosition):context.forceStartOver?0:same?Math.max(0,active.video.currentTime||0):local?resumePosition(local):null;
   const duration=same&&Number.isFinite(active.video.duration)?active.video.duration:local?.duration||0;
   if(same&&active.mediaUrl)return showExternalOffer(active.mediaUrl,context,position??0,duration);
-  const result=await api('/api/playback',{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(22000)]):AbortSignal.timeout(22000),data:{viewer:selectedViewer,videoId:file.id,startOver:false}});
+  const result=await api('/api/playback',{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(22000)]):AbortSignal.timeout(22000),data:{viewer:selectedViewer,videoId:file.id,startOver:false,external:true}});
   if(signal?.aborted||viewer!==selectedViewer||!canExternalPlayback())return false;
   return showExternalOffer(mediaUrl(result.mediaUrl),context,position??Math.max(0,Number(result.progress?.position)||0),duration);
 }
