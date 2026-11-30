@@ -5,7 +5,7 @@ import { getSettings, updateSettings } from './settings.js?v=release-1.2.8-party
 import { listRecent, formatResumeTime } from './history.js?v=release-1.2.8-party.1';
 import { listWatchlist, isWatchlisted, toggleWatchlist } from './watchlist.js?v=release-1.2.8-party.1';
 import { listSearchHistory, recordSearch, removeSearch } from './search-history.js?v=release-1.2.8-party.1';
-import { applySourceMemory, getTitleQuality, setTitleQuality, setSourceBad, setAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
+import { applySourceMemory, getTitleQuality, setTitleQuality, setSourceBad, setAudioFeedback, sourceMemory } from './source-memory.js?v=release-1.2.8-party.1';
 const $ = id => document.getElementById(id);
 const GB = 1024 ** 3;
 const element = (tag, text = '', className = '') => { const el = document.createElement(tag); if (text) el.textContent = text; if (className) el.className = className; return el; };
@@ -430,7 +430,7 @@ function createResolutionSelect(value = getResolution()) {
   select.value = value; select.addEventListener('change',()=>setResolution(select.value)); return select;
 }
 
-export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity }) {
+export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity, externalPlayback, canExternalPlayback=()=>false, externalPreference=()=> 'browser' }) {
   const playbackActions=new LatestPlaybackAction();
   const preparations=new PlaybackPreparationCache();
   const audioDecodeObservable=supportsAudioDecodeCounter(document.createElement('video'));
@@ -760,6 +760,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
   }
 
   async function quickPlay(meta,target,episodeName='',trigger,overrides={},{refresh=false}={}){
+    if(canExternalPlayback()&&externalPreference()==='ask'){await openOptions(meta,target,episodeName,{refresh,overrides});return false;}
     const action=playbackActions.begin();
     const bounded=ms=>AbortSignal.any([action.signal,AbortSignal.timeout(ms)]);
     const original=trigger?.textContent;if(trigger){trigger.disabled=true;trigger.textContent='Opening…';}
@@ -771,6 +772,16 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       await ensureService();action.check();
       if(resumeRow)resumeActivity?.update?.('Resuming '+resumeTitle(meta,target,episodeName)+'…','Finding a playable source.');
       resolution=getResolution(target);
+      if(canExternalPlayback()&&['default','vlc','mpv'].includes(externalPreference())){
+        registered=await registeredSources(target,bounded(45000),{complete:true,refresh});action.check();
+        const externalCandidates=registered.sources.filter(s=>s.cached===true&&!s.memoryBad&&sourceLanguagePreference(s)>0).sort((a,b)=>Number(sourceMatchesResolution(b,resolution))-Number(sourceMatchesResolution(a,resolution))||sourceLanguagePreference(b)-sourceLanguagePreference(a)||((a.size||Infinity)-(b.size||Infinity)));
+        const best=externalCandidates[0];
+        if(!best){action.finish();resumeActivity?.hide?.();await openOptions(meta,target,episodeName,{refresh,overrides});return false;}
+        message('detail-message','Preparing the TorBox link for your external player…');
+        const result=await readyFile(best,{signal:bounded(45000),unattended:false,allowBrowserUnsupported:true,onlyCached:true});action.check();
+        const context={...buildContext(meta,target,episodeName,resolution,best),...overrides};
+        const opened=await externalPlayback(result.file,context,{signal:action.signal});action.check();action.finish();resumeActivity?.hide?.();if(opened)closeTitleForPlayback();return opened;
+      }
       const {source:best,result,registered:readySources}=await preparedPlayback(target,resolution,{signal:bounded(45000),refresh,onCandidate:()=>{
         action.check();message('detail-message','Checking cached browser-compatible source…');
         if(resumeRow)resumeActivity?.update?.('Resuming '+resumeTitle(meta,target,episodeName)+'…','Checking a ready browser-compatible version.');
@@ -908,8 +919,8 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     return true;
   }
 
-  function selectedPlaybackContext(meta,target,episodeName,resolution,source,recoveryContext){
-    const next=buildContext(meta,target,episodeName,resolution,source);
+  function selectedPlaybackContext(meta,target,episodeName,resolution,source,recoveryContext,overrides={}){
+    const next={...buildContext(meta,target,episodeName,resolution,source),...overrides};
     if(!recoveryContext)return next;
     const attempted=new Set(Array.isArray(recoveryContext.recoveryTried)?recoveryContext.recoveryTried:[]);
     const position=Number.isFinite(recoveryContext.recoveryPosition)?Math.max(0,recoveryContext.recoveryPosition):0;
@@ -925,7 +936,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
   function renderSourceTable(meta,list,target,episodeName,generation,area,status,state,recoveryContext=null){
     area.replaceChildren(status);
     const controls=element('div','','source-browser-controls');
-    const refresh=button('Refresh results',()=>findSources(meta,target,episodeName,{recoveryContext,refresh:true}));
+    const refresh=button('Refresh results',()=>findSources(meta,target,episodeName,{recoveryContext,refresh:true,overrides:state.overrides}));
     const reset=button('Reset filters',()=>{state.filters={};drawControls();drawRows();});
     controls.append(refresh,reset);
     const filterPanel=element('details','','source-filter-panel'),summary=element('summary','Filters and sorting');
@@ -999,20 +1010,24 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
           const playButton=button(source.cached?'Play':'Prepare',()=>void selectSource(source));
           playButton.disabled=state.loading||state.selecting||source.memoryBad||source.memoryAudio==='bad';action.append(playButton);
         }
+        if(canExternalPlayback()){
+          const external=button(source.cached===true?'External player':'Prepare & open externally',()=>void selectSource(source,true));external.disabled=state.loading||state.selecting;action.append(external);
+        }
         if(!guestMode&&!document.body.classList.contains('kid-mode')){
           const avoided=source.memoryBad||source.memoryAudio==='bad';
-          const remember=button(avoided?'Allow':'Avoid',()=>{if(state.selecting)return;setSourceBad(target,source,!avoided);if(avoided)setAudioFeedback(target,source,'unknown');source.memoryBad=!avoided;if(avoided)source.memoryAudio='unknown';drawRows();});
+          const remember=button(avoided?'Allow':'Avoid',()=>{if(state.selecting)return;setSourceBad(target,source,!avoided);if(avoided)setAudioFeedback(target,source,'unknown');source.memoryBad=!avoided;if(avoided)source.memoryAudio='unknown';drawControls();drawRows();});
           remember.disabled=state.loading||state.selecting;action.append(remember);
         }
         row.append(nameCell,details,action);body.append(row);
       }
       table.append(body);wrap.append(table);results.append(wrap);
     }
-    async function selectSource(source){
+    async function selectSource(source,external=false){
       if(state.loading||state.selecting||!active||generation!==sourceGeneration||!$('source-dialog').open)return;
-      if(currentPlaybackSource(source,recoveryContext))return;
+      if(external&&!canExternalPlayback())return;
+      if(!external&&currentPlaybackSource(source,recoveryContext))return;
       state.selecting=true;
-      const started=Date.now(),originalControls=[...area.querySelectorAll('button,select')].map(node=>[node,node.disabled]);
+      const started=Date.now(),originalControls=[...area.querySelectorAll('button,select,input')].map(node=>[node,node.disabled]);
       originalControls.forEach(([node])=>{node.disabled=true;});
       let stage='Checking TorBox connection…',timer;
       const alive=()=>active&&generation===sourceGeneration&&$('source-dialog').open;
@@ -1028,14 +1043,15 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         if(!alive())return;
         const selectedSignal=AbortSignal.any([sourceAbort.signal,AbortSignal.timeout(330000)]);
         const result=await readyFile(source,{
-          signal:selectedSignal,unattended:false,
+          signal:selectedSignal,unattended:false,allowBrowserUnsupported:external,
           // A deliberate manual choice must not be rejected by the automatic
           // sound/codec heuristics; the browser still checks actual playback.
           onProgress:message=>{stage=message;report();}
         });
         if(!alive())return;
         stage='Opening your selected copy…';report();
-        const switched=await play(result.file,selectedPlaybackContext(meta,target,episodeName,getResolution(target),source,recoveryContext));
+        const context=selectedPlaybackContext(meta,target,episodeName,getResolution(target),source,recoveryContext,state.overrides);
+        const switched=external?await externalPlayback(result.file,context,{signal:selectedSignal}):await play(result.file,context);
         if(!alive())return;
         if(!switched)throw new Error('The selected copy could not start. Choose a different version or try again.');
         $('source-dialog').close();
@@ -1058,12 +1074,12 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     drawControls();drawRows();
   }
 
-  async function findSources(meta,target,episodeName='',{recoveryContext=null,complete=true,refresh=false}={}){
+  async function findSources(meta,target,episodeName='',{recoveryContext=null,complete=true,refresh=false,overrides={}}={}){
     cancelSource();const generation=sourceGeneration;sourceAbort=new AbortController();
     const area=$('source-options'),status=element('p','Searching all source indexes…','status subtle-status source-working');
     status.setAttribute('role','status');status.setAttribute('aria-live','polite');area.replaceChildren(status);
     const alive=()=>active&&generation===sourceGeneration&&$('source-dialog').open;
-    const state={filters:{},loading:true,selecting:false,limited:false},list=[];
+    const state={filters:{},loading:true,selecting:false,limited:false,overrides},list=[];
     const warnings=new Set();
     const started=Date.now();
     let stage='Searching all source indexes…';
@@ -1084,7 +1100,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
           if(result.warning)warnings.add(result.warning);
           const known=new Set(list.map(s=>s.hash+':'+s.filename));
           for(const source of applyDeviceVideoSupport(applySourceMemory(target,result.sources||[]),hevcSupport)){
-            const key=source.hash+':'+source.filename;if(!known.has(key)){known.add(key);list.push(source);}
+            const key=source.hash+':'+source.filename;if(!known.has(key)){known.add(key);list.push({...source,memorySuccesses:sourceMemory(target,source).successes});}
           }
         }catch(error){
           if(!alive())return;
@@ -1098,7 +1114,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       status.textContent='Found '+list.length+' versions. '+[...warnings].join(' ');
       renderSourceTable(meta,list,target,episodeName,generation,area,status,state,recoveryContext);
     }catch(e){
-      if(alive()){state.loading=false;status.classList.remove('source-working');status.textContent=e.message;status.classList.add('error');area.append(button('Retry',()=>findSources(meta,target,episodeName,{recoveryContext,complete:true,refresh:true})));}
+      if(alive()){state.loading=false;status.classList.remove('source-working');status.textContent=e.message;status.classList.add('error');area.append(button('Retry',()=>findSources(meta,target,episodeName,{recoveryContext,complete:true,refresh:true,overrides})));}
     }finally{clearInterval(timer);}
   }
 

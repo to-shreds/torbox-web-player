@@ -3,7 +3,7 @@ import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } fro
 import { getRatingsKey, setRatingsKey } from './title-ratings.js?v=release-1.2.16-details.1';
 import { diagnosePlaybackFailure } from './playback-errors.js?v=release-1.2.8-party.1';
 import { PlaybackAudioCheck } from './playback-lifecycle.js?v=release-1.2.16-details.1';
-import { apiUrl, mediaUrl, apiMode, getSessionToken, setSessionToken, clearSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
+import { API_ORIGIN, apiUrl, mediaUrl, apiMode, getSessionToken, setSessionToken, clearSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
 import { rememberApiKey, loadRememberedApiKey, forgetApiKey } from './vault.js?v=release-1.2.8-party.1';
 import { createEncryptedTransfer, decryptEncryptedTransfer, applyTransferredState, transferLookup, transferCodeFromHash, buildTransferLink } from './device-transfer.js?v=release-1.2.8-party.1';
 import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.8-party.1';
@@ -12,6 +12,7 @@ import { TraktIntegration, mergeContinueWatching } from './trakt.js?v=release-1.
 import { rememberSourceSuccess, setAudioFeedback, setSourceBad, clearSourceMemory, noteAudioDecodeFailure, resetNegativeAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
 import { clearSearchHistory } from './search-history.js?v=release-1.2.8-party.1';
 import { hasParentPin, setParentPin, verifyParentPin, getKidProfile, updateKidProfile, resetKidAllowance, grantKidExtension, canStartKidPlayback, consumeKidPlayback, formatKidUsage } from './parental-controls.js?v=release-1.2.8-party.1';
+import { getExternalPreferences, saveExternalPreferences, resetExternalPreferences, externalPlaybackLinks, getExternalPending, saveExternalPending, clearExternalPending, parseExternalPosition } from './external-playback.js?v=release-1.2.22-all-sources-external.1';
 const $ = id => document.getElementById(id);
 resetNegativeAudioFeedback();
 let csrf = '', sessionToken = getSessionToken(), playGeneration = 0, active = null, recentRenderTimer, guestMode = false, driveSelected = null, driveRunId = '', drivePollTimer = null, driveConfigured = false, driveOauthUrl = '', torboxStatusCache = null, deferredInstallPrompt = null, stillWatchingTimer = null, stillWatchingDue = false, stillWatchingPromptActive = false, parentPinCallback = null, pendingKidPlayback = null, kidLimitReason = '', fullscreenIntent = false, fullscreenRestoreDeadline = 0, fullscreenExitTimer = null, fullscreenExitControlTimer = null;
@@ -71,6 +72,114 @@ function startupStage(stage,detail=''){
   if(primary)primary.textContent=stage;if(secondary)secondary.textContent=detail;
 }
 function startupStop(){globalThis.__torboxStartup?.stop?.();}
+
+let externalOffer=null;
+function canExternalPlayback(){
+  return !!sessionToken&&!guestMode&&!partyGuestMode&&!kidEnabled()&&!watchParty?.isActive()&&!document.body.classList.contains('games-active');
+}
+function externalAllowedNotice(){text('player-message','External playback is only available to signed-in adult viewers outside watch parties.',true);}
+function showExternalOffer(url,context,position,duration){
+  if(!canExternalPlayback()||!context?.current)return false;
+  // Validate the exact origin and opaque media ticket before creating any launch link.
+  try{externalPlaybackLinks(url,API_ORIGIN,position);}catch(error){throw error;}
+  const preference=getExternalPreferences().player;
+  externalOffer={url,context,position:Math.max(0,Number(position)||0),duration:Math.max(0,Number(duration)||0),viewer};
+  $('external-title').textContent=context.title+(context.episodeName?' · '+context.episodeName:'');
+  $('external-start-position').textContent='Starting position: '+formatResumeTime(externalOffer.position)+' (player support varies).';
+  $('external-player-select').value=['vlc','mpv','default'].includes(preference)?preference:'default';
+  $('external-copy-value').hidden=true;$('external-copy-value').value='';
+  text('external-message','');
+  $('external-android-open').hidden=!/Android/i.test(navigator.userAgent||'');
+  updateExternalOfferLink();
+  if(!$('external-dialog').open)$('external-dialog').showModal();
+  return true;
+}
+function updateExternalOfferLink(){
+  if(!externalOffer)return;
+  const links=externalPlaybackLinks(externalOffer.url,API_ORIGIN,externalOffer.position,$('external-player-select').value);
+  $('external-android-open').href=links.intent;
+}
+function beginExternalSession(){
+  if(!externalOffer||!canExternalPlayback()||viewer!==externalOffer.viewer)return false;
+  const row=saveExternalPending({viewer,context:externalOffer.context,position:externalOffer.position,duration:externalOffer.duration,startedAt:Date.now(),hidden:false});
+  if(!row)return false;
+  // Preserve the known position, but never assume an external player started,
+  // advanced, played sound, or completed just because a launch was requested.
+  recordRecent(row.context,row.position,row.duration);scheduleRecentRender(true);
+  if(active){active.video.pause();if($('player').open)$('player').close();else void stopPlayback();}
+  return true;
+}
+async function prepareExternalPlayback(file,context,{signal}={}){
+  if(!canExternalPlayback()||!file?.id||!context?.current)return false;
+  const selectedViewer=viewer;
+  const same=active?.file?.id===file.id&&active?.playbackContext?.current?.id===context.current.id&&active?.playbackContext?.current?.season===context.current.season&&active?.playbackContext?.current?.episode===context.current.episode;
+  const local=recentForContext(context);
+  const position=Number.isFinite(context.recoveryPosition)?Math.max(0,context.recoveryPosition):context.forceStartOver?0:same?Math.max(0,active.video.currentTime||0):local?resumePosition(local):null;
+  const duration=same&&Number.isFinite(active.video.duration)?active.video.duration:local?.duration||0;
+  if(same&&active.mediaUrl)return showExternalOffer(active.mediaUrl,context,position??0,duration);
+  const result=await api('/api/playback',{method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(22000)]):AbortSignal.timeout(22000),data:{viewer:selectedViewer,videoId:file.id,startOver:false}});
+  if(signal?.aborted||viewer!==selectedViewer||!canExternalPlayback())return false;
+  return showExternalOffer(mediaUrl(result.mediaUrl),context,position??Math.max(0,Number(result.progress?.position)||0),duration);
+}
+function openActiveExternally(){
+  const context=active;
+  if(!canExternalPlayback()||!context?.mediaUrl||!context?.playbackContext?.current){externalAllowedNotice();return;}
+  try{showExternalOffer(context.mediaUrl,context.playbackContext,Number(context.video.currentTime)||0,Number(context.video.duration)||0);}catch(error){text('player-message',error.message,true);}
+}
+$('external-player-select').addEventListener('change',updateExternalOfferLink);
+$('external-android-open').addEventListener('click',event=>{
+  if(!beginExternalSession()){event.preventDefault();text('external-message','External playback is no longer available for this viewer.',true);return;}
+  text('external-message','If no player opens, copy the link and open it in your video app. Starting position may need to be entered manually.');
+});
+$('external-copy').addEventListener('click',async()=>{
+  if(!externalOffer||!canExternalPlayback()||viewer!==externalOffer.viewer)return;
+  const offer=externalOffer;
+  const link=externalPlaybackLinks(offer.url,API_ORIGIN,offer.position,$('external-player-select').value).copy;
+  try{
+    await navigator.clipboard.writeText(link);
+    if(externalOffer===offer&&beginExternalSession())text('external-message','Link copied. Open it as a network stream in your video player.');
+  }catch{
+    if(externalOffer!==offer||!canExternalPlayback())return;
+    const input=$('external-copy-value');input.value=link;input.hidden=false;input.focus();input.select();
+    if(beginExternalSession())text('external-message','Copy this private link and open it in your video player.');
+  }
+});
+$('close-external').addEventListener('click',()=>$('external-dialog').close());
+$('external-dialog').addEventListener('close',()=>{
+  externalOffer=null;$('external-android-open').removeAttribute('href');$('external-copy-value').value='';$('external-copy-value').hidden=true;
+});
+function markExternalHidden(){
+  const row=getExternalPending();if(row&&row.viewer===viewer&&!row.hidden)saveExternalPending({...row,hidden:true});
+}
+function showExternalReturn(){
+  const row=getExternalPending();if(!row?.hidden||row.viewer!==viewer||!canExternalPlayback()||document.visibilityState==='hidden')return;
+  if(!getExternalPreferences().returnPrompt){clearExternalPending();return;}
+  const dialog=$('external-return-dialog');
+  if(dialog.open)return;
+  if($('external-dialog').open)$('external-dialog').close();
+  $('external-return-title').textContent=row.context.title+(row.context.episodeName?' · '+row.context.episodeName:'');
+  $('external-return-known').textContent='Last known position: '+formatResumeTime(row.position);
+  $('external-return-position').value=formatResumeTime(row.position);
+  text('external-return-message','');dialog.showModal();
+}
+function resolveExternalReturn(action){
+  const row=getExternalPending();
+  if(!row||row.viewer!==viewer||!canExternalPlayback()){$('external-return-dialog').close();return;}
+  if(action==='position'){
+    const position=parseExternalPosition($('external-return-position').value);
+    if(position===null||row.duration>0&&position>row.duration){text('external-return-message','Enter a valid position in minutes:seconds or hours:minutes:seconds.',true);return;}
+    recordRecent(row.context,position,row.duration);
+  }else if(action==='completed')recordRecent(row.context,row.duration||row.position,row.duration,{completed:true});
+  clearExternalPending();$('external-return-dialog').close();scheduleRecentRender(true);
+}
+$('external-return-save').addEventListener('click',()=>resolveExternalReturn('position'));
+$('external-return-completed').addEventListener('click',()=>resolveExternalReturn('completed'));
+$('external-return-keep').addEventListener('click',()=>resolveExternalReturn('keep'));
+$('external-return-later').addEventListener('click',()=>$('external-return-dialog').close());
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')markExternalHidden();else showExternalReturn();});
+window.addEventListener('pagehide',markExternalHidden);
+window.addEventListener('pageshow',showExternalReturn);
+
 function playerMediaShell(){return $('player-media-shell');}
 function playerFullscreenSupported(){return typeof playerMediaShell()?.requestFullscreen==='function';}
 function playerPiPSupported(video=active?.video){return !!video&&document.pictureInPictureEnabled===true&&typeof video.requestPictureInPicture==='function';}
@@ -98,6 +207,7 @@ function updatePlayerVersionActions(){
     ||!['movie','series'].includes(context?.playbackContext?.current?.type);
   if(toggle.disabled)closePlayerVersionMenu();
   $('player-all-sources').disabled=!context?.playbackContext?.current||context.recovering===true||guestMode||watchParty?.isActive()===true;
+  const external=$('player-external');external.hidden=!canExternalPlayback()||!getExternalPreferences().showButton&&!(getExternalPreferences().offerOnFailure&&context?.lastRecoveryReason);external.disabled=!context?.mediaUrl||!context?.playbackContext?.current||context.recovering===true;
 }
 function updatePlayerModeActions(){
   const fs=$('toggle-fullscreen'),pip=$('toggle-pip'),shell=playerMediaShell(),video=active?.video;
@@ -501,7 +611,7 @@ async function bootstrap() {
       await discoveryUI.activateGuest(session.scope);
       return;
     }
-    leaveGuestUi(); renderRecent(); void checkTorBoxStatus(true); await discoveryUI.activate();
+    leaveGuestUi(); renderRecent(); void checkTorBoxStatus(true); await discoveryUI.activate();showExternalReturn();
   } catch (error) {
     if(partyGuestMode&&['WATCH_PARTY_ENDED','LOGIN_REQUIRED','WATCH_PARTY_NOT_FOUND'].includes(error.code)){await exitPartySession(error.message);return;}
     show('loading');
@@ -1031,6 +1141,7 @@ async function changePlayerVersion(){
 $('player-new-version').addEventListener('click',()=>{void changePlayerVersion();});
 $('player-browse-versions').addEventListener('click',()=>{closePlayerVersionMenu();active?.browseAllVersions?.();});
 $('player-all-sources').addEventListener('click',()=>{closePlayerVersionMenu();active?.browseAllVersions?.();});
+$('player-external').addEventListener('click',()=>{closePlayerVersionMenu();openActiveExternally();});
 $('keep-watching').addEventListener('click',()=>{
   if(!active)return;
   const block=canStartKidPlayback(viewer,active.playbackContext);if(!block.allowed){hideStillWatchingPrompt();showKidLimit(block);return;}
@@ -1185,6 +1296,7 @@ function loadSettingsForm(){
   const settings=getSettings();loadKidSettings();
   $('setting-interface-mode').value=settings.interfaceMode;
   $('setting-resolution').value=settings.resolution;
+  const external=getExternalPreferences();$('setting-external-player').value=external.player;$('setting-external-return').checked=external.returnPrompt;$('setting-external-button').checked=external.showButton;$('setting-external-failure').checked=external.offerOnFailure;
   $('setting-rewind').value=String(settings.resumeRewindSeconds);
   $('setting-buffer').value=String(settings.bufferSeconds);
   $('setting-recent-limit').value=String(settings.recentLimit);
@@ -1266,10 +1378,12 @@ $('settings-form').addEventListener('submit',event=>{
     showPlaybackHealth:$('setting-playback-health').checked,
     autoLearnSources:$('setting-auto-learn-sources').checked
   });
+  saveExternalPreferences({player:$('setting-external-player').value,returnPrompt:$('setting-external-return').checked,showButton:$('setting-external-button').checked,offerOnFailure:$('setting-external-failure').checked});
+  updatePlayerVersionActions();
   try{sessionStorage.setItem('tw-source-resolution',$('setting-resolution').value)}catch{}
   applyInterfaceMode();loadKidSettings();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();if(active?.video){active.video.playbackRate=getSettings().playbackRate;if(active.video.paused)updatePauseCard(active);else hidePauseCard();setHealthSource(active);setPlaybackHealth(active.video.paused?'Paused':'Playing','Settings updated.');} text('settings-message','Saved.');
 });
-$('reset-settings').addEventListener('click',()=>{resetSettings();try{sessionStorage.removeItem('tw-source-resolution')}catch{}applyInterfaceMode();loadSettingsForm();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();});
+$('reset-settings').addEventListener('click',()=>{resetSettings();resetExternalPreferences();updatePlayerVersionActions();try{sessionStorage.removeItem('tw-source-resolution')}catch{}applyInterfaceMode();loadSettingsForm();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();});
 $('kid-reset-allowance').addEventListener('click',()=>{resetKidAllowance(viewer);loadKidSettings();applyInterfaceMode();text('settings-message','Kid allowance reset.');});
 function openParentPinChange(){
   const existing=hasParentPin();$('parent-pin-change-title').textContent=existing?'Change Parent PIN':'Set Parent PIN';
@@ -1308,7 +1422,7 @@ $('party-lobby-leave').addEventListener('click',async()=>{
   if(partyTokenFromHash())history.replaceState(null,'',location.pathname+location.search);await bootstrap();
 });
 window.addEventListener('watch-party-start',()=>{resetNextEpisodeState(active,{abortPreparation:true});});
-discoveryUI = createDiscoveryUI({ api, play: startPlayback, guard: ensureTorBoxReady, resumeActivity:{ show:showResumeOverlay, update:updateResumeOverlay, hide:hideResumeOverlay } });
+discoveryUI = createDiscoveryUI({ api, play: startPlayback, externalPlayback:prepareExternalPlayback, canExternalPlayback, externalPreference:()=>getExternalPreferences().player, guard: ensureTorBoxReady, resumeActivity:{ show:showResumeOverlay, update:updateResumeOverlay, hide:hideResumeOverlay } });
 if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 window.addEventListener('sports-playback-start',()=>{void stopPlayback();if($('player').open)$('player').close();});
 window.addEventListener('games-playback-start',()=>{void stopPlayback();if($('player').open)$('player').close();for(const id of ['title-dialog','source-dialog','quick-actions-dialog'])if($(id).open)$(id).close();});
