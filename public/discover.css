@@ -220,3 +220,30 @@ main{max-width:1160px;padding:1rem clamp(.8rem,3vw,2rem) 3rem}.workspace-bar{dis
   #source-dialog{overflow-x:hidden;overflow-y:auto;overscroll-behavior:contain}
   #source-options{overflow:visible}
 }
+
+/* All sources: keep the entire manual result set reachable on small screens. */
+#source-dialog{overflow-y:auto;max-height:92dvh}#source-options{overflow:visible}
+.source-browser-controls{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center;margin:.5rem 0}
+.source-filter-panel{flex-basis:100%;border:1px solid #263343;border-radius:8px;padding:.55rem}
+.source-filter-panel summary,.source-technical summary{cursor:pointer;font-size:.82rem}
+.source-filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:.5rem;margin-top:.5rem}
+.source-filter-grid>label{display:flex;flex-direction:column;gap:.2rem;min-width:0}
+.source-filter-grid input,.source-filter-grid select{max-width:100%;min-width:0}
+.source-filter-field{border:1px solid #263343;border-radius:6px;padding:.4rem;max-height:180px;overflow:auto}
+.source-filter-choice{display:flex;align-items:center;gap:.3rem;font-size:.78rem;padding:.2rem 0}
+.source-filter-choice input{flex:none;width:auto}
+.source-name-detail,.source-main-meta{display:block;white-space:normal;overflow-wrap:anywhere;font-size:.76rem;margin:.25rem 0}
+.source-technical dl{display:grid;grid-template-columns:minmax(80px,1fr) 1.5fr;gap:.25rem;margin:.45rem 0;overflow-wrap:anywhere}
+.source-technical dt{color:#9fb0c2}.source-technical dd{margin:0}
+.source-row-actions button{margin:.12rem}.source-browser-results .source-table{min-width:0}
+.source-browser-results .source-table .filename{max-width:340px}.source-browser-results .source-table-wrap{overflow:visible}
+@media(max-width:620px),(max-height:500px){
+  #source-dialog{max-height:88dvh;overflow-y:auto}
+  .source-browser-results .source-table,.source-browser-results .source-table tbody,.source-browser-results .source-table tr,.source-browser-results .source-table td{display:block;width:100%;max-width:none}
+  .source-browser-results .source-table thead{display:none}
+  .source-browser-results .source-table tr{padding:.4rem;border-bottom:1px solid #263343}
+  .source-browser-results .source-table td{border:0;padding:.2rem .35rem;white-space:normal}
+  .source-browser-results .source-table .filename{max-width:none}
+  .source-browser-results .source-row-actions{display:flex!important;flex-wrap:wrap;gap:.25rem}
+  .source-browser-results .source-row-actions button{min-height:36px}
+}

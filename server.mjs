@@ -579,6 +579,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
           } : {}) };
           if (!guestAllows(target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);
           result = await sourceLookup.lookup(target, { fast: url.searchParams.get('fast') === '1', complete: url.searchParams.get('complete') === '1', ...(url.searchParams.get('refresh') === '1' ? { refresh: true } : {}) });
+          if (url.searchParams.get('all') === '1') result = {...result,sources:result.allSources||result.sources,limited:result.limited===true};
         } else if (path === '/api/discover/sources' && method === 'POST') {
           const data = await discoveryBody(request);
           if (!guestAllows(data.target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);

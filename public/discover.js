@@ -1,6 +1,6 @@
 import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCounter } from './playback-lifecycle.js?v=release-1.2.16-details.1';
 import { createTrailerLink, addPosterRating, mountTitleExtras, refreshPosterRatings } from './title-details.js?v=release-1.2.16-details.1';
-import { loadPublicSources, browserContainerHints, sourceHints, preparedSourceCompatibility } from './source-client.js?v=release-1.2.8-party.1';
+import { loadPublicSources, browserContainerHints, sourceHints, preparedSourceCompatibility, audioCodecHints, MAX_SOURCES } from './source-client.js?v=release-1.2.22-all-sources-external.1';
 import { getSettings, updateSettings } from './settings.js?v=release-1.2.8-party.1';
 import { listRecent, formatResumeTime } from './history.js?v=release-1.2.8-party.1';
 import { listWatchlist, isWatchlisted, toggleWatchlist } from './watchlist.js?v=release-1.2.8-party.1';
@@ -73,6 +73,60 @@ export function sourceLanguageLabel(source){
   const names={en:'English',ru:'Russian',fr:'French',es:'Spanish',de:'German',it:'Italian',pt:'Portuguese',pl:'Polish',ja:'Japanese',ko:'Korean',zh:'Chinese',hi:'Hindi',uk:'Ukrainian'};
   return languages.length?languages.map(code=>names[code]||code.toUpperCase()).join(' / '):sourceLanguagePreference(source)===1?'Dubbed · language unconfirmed':'Language unconfirmed';
 }
+
+export const SOURCE_FILTER_FIELDS = Object.freeze([
+  ['resolution','Resolution'],['language','Audio language'],['audio','Browser audio'],
+  ['video','Browser video'],['audioCodec','Audio codec'],['videoCodec','Video codec'],
+  ['container','Container'],['release','Release quality'],['hdr','HDR'],['channels','Audio channels'],
+  ['subtitles','Subtitles'],['availability','TorBox availability'],['history','Browser history'],['provider','Source index']
+]);
+const UNKNOWN='Unknown';
+const uniqueValues=values=>[...new Set(values.filter(Boolean))];
+export function manualSourceMetadata(source={}){
+  const name=[source.filename,source.title,source.label].filter(Boolean).join(' ');
+  const tailMatch=/(?:s\d{1,3}(?:[ ._-]?e\d{1,4})?|(?:19|20)\d{2})/i.exec(name);
+  const tags=tailMatch?name.slice(tailMatch.index+tailMatch[0].length):name;
+  const token=pattern=>new RegExp('(?:^|[^a-z0-9])(?:'+pattern+')(?:$|[^a-z0-9])','i').test(tags);
+  const declared=String(source.resolution||source.quality||'').trim();
+  const exact=/\b(2160|1440|1080|720|576|480|360)p?\b/i.exec(declared)||/\b(2160|1440|1080|720|576|480|360)p\b/i.exec(tags);
+  const resolution=exact?exact[1]+'p':/\b4k\b/i.test(declared)||token('4k')?'2160p':/\bsd\b/i.test(declared)||token('sd|dvd[ ._-]?rip')?'Other SD':UNKNOWN;
+  const langNames={en:'English',ru:'Russian',fr:'French',es:'Spanish',de:'German',it:'Italian',pt:'Portuguese',pl:'Polish',ja:'Japanese',ko:'Korean',zh:'Chinese',hi:'Hindi',uk:'Ukrainian'};
+  const codes=Array.isArray(source.languages)?source.languages:[];
+  const language=codes.length?uniqueValues([...codes.map(c=>langNames[c]||c.toUpperCase()),...(codes.length>1?['Multiple languages']:[])]):releaseLanguageTags(name).english?['English (release tag)']:[UNKNOWN];
+  const audio=source.memoryAudio==='good'?'Confirmed by viewer':source.memoryAudio==='bad'?'Failed previously':source.audioRisk||sourceHints(source).audioRisk?'Likely incompatible':sourceHints(source).audioCompatible?'Likely compatible':UNKNOWN;
+  const video=source.browserUnsupported?'Unsupported container':source.videoRisk?'Potentially incompatible':source.browserContainer?'Likely compatible / device-dependent':UNKNOWN;
+  const audioCodec=uniqueValues([...(source.audioCodecs||[]),...audioCodecHints(name)]).map(v=>String(v).toUpperCase());
+  const v=String(source.videoCodec||'')+' '+tags;
+  const videoCodec=uniqueValues([/\b(?:h[ ._-]?264|x264|avc)\b/i.test(v)&&'H.264',/\b(?:h[ ._-]?265|x265|hevc)\b/i.test(v)&&'HEVC',/\bav1\b/i.test(v)&&'AV1',/\b(?:xvid|divx)\b/i.test(v)&&'MPEG-4',/\bvp9\b/i.test(v)&&'VP9']);
+  const release=source.releaseQuality|| (token('blu[ ._-]?ray|bdrip|brrip')?'BluRay':token('web[ ._-]?dl')?'WEB-DL':token('web[ ._-]?rip')?'WEBRip':token('hdtv')?'HDTV':token('dvd[ ._-]?rip')?'DVDRip':UNKNOWN);
+  const hdr=uniqueValues([token('dolby[ ._-]?vision|dovi|dv')&&'Dolby Vision (tag)',token('hdr10plus|hdr10\\+')&&'HDR10+ (tag)',token('hdr10')&&'HDR10 (tag)',token('hdr')&&'HDR (tag)',token('sdr')&&'SDR (tag)']);
+  const channels=uniqueValues([/(?:aac|ddp?|dd\+|eac3|ac3|dts|truehd)[ ._-]*(?:2[ .]0)(?:\b|$)/i.test(tags)&&'Stereo (tag)',/(?:aac|ddp?|dd\+|eac3|ac3|dts|truehd)[ ._-]*5[ .]1(?:\b|$)/i.test(tags)&&'5.1 (tag)',/(?:aac|ddp?|dd\+|eac3|ac3|dts|truehd)[ ._-]*7[ .]1(?:\b|$)/i.test(tags)&&'7.1 (tag)']);
+  const subtitles=token('hardsub|hardcoded')?'Hardcoded (tag)':token('eng[ ._-]?subs|english[ ._-]?subs')?'English (tag)':token('subs|subbed|multisubs')?'Subtitles indicated (tag)':UNKNOWN;
+  const history=uniqueValues([source.memoryBad&&'Avoided',source.memoryAudio==='bad'&&'Audio failed',source.memoryAudio==='good'&&'Sound confirmed',source.memorySuccesses>0&&'Previously worked']);
+  const values={resolution:[resolution],language,audio:[audio],video:[video],audioCodec,videoCodec,container:[source.container?String(source.container).toUpperCase():UNKNOWN],release:[release],hdr,channels,subtitles:[subtitles],availability:[source.cached===true?'Ready now':source.cached===false?'Requires preparation':UNKNOWN],history,provider:uniqueValues(source.providers||[source.provider])};
+  for(const [key] of SOURCE_FILTER_FIELDS)if(!values[key]?.length)values[key]=[key==='history'?'Untested':UNKNOWN];
+  return values;
+}
+export function filterManualSources(rows, filters={}){
+  const q=String(filters.query||'').trim().toLowerCase(), max=Number(filters.maxMB), min=Number(filters.minSeeders);
+  const matching=rows.filter(source=>{
+    if(q&&!String([source.title,source.filename,source.label].filter(Boolean).join(' ')).toLowerCase().includes(q))return false;
+    if(max>0&&(!Number.isFinite(source.size)||source.size>max*1e6))return false;
+    if(min>0&&(!Number.isFinite(source.seeders)||source.seeders<min))return false;
+    const data=manualSourceMetadata(source);
+    return SOURCE_FILTER_FIELDS.every(([key])=>!filters[key]?.length||filters[key].some(value=>data[key].includes(value)));
+  });
+  const compare=(a,b)=>String(a).localeCompare(String(b),undefined,{numeric:true,sensitivity:'base'});
+  const sort=filters.sort||'recommended';
+  if(sort==='size-small'||sort==='size-large'||sort==='seeders'){
+    const field=sort==='seeders'?'seeders':'size',dir=sort==='size-small'?1:-1;
+    return matching.sort((a,b)=>Number.isFinite(a[field])&&Number.isFinite(b[field])?dir*(a[field]-b[field]):Number.isFinite(a[field])?-1:Number.isFinite(b[field])?1:0);
+  }
+  if(sort==='name')return matching.sort((a,b)=>compare(a.title||a.filename,b.title||b.filename));
+  if(SOURCE_FILTER_FIELDS.some(([key])=>key===sort))return matching.sort((a,b)=>{const x=manualSourceMetadata(a)[sort][0],y=manualSourceMetadata(b)[sort][0];return x===UNKNOWN&&y!==UNKNOWN?1:y===UNKNOWN&&x!==UNKNOWN?-1:compare(x,y);});
+  return matching;
+}
+
 export function sourceAudioConfidence(source){
   if(source?.memoryAudio==='bad'||source?.audioRisk===true||sourceHints(source||{}).audioRisk)return 0;
   if(source?.memoryAudio==='good')return 3;
@@ -696,7 +750,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       buttons.push(action);row.append(copy,action);choices.append(row);
     }
     buttons.push(retry);
-    panel.append(choices,retry);
+    panel.append(choices,retry,button('All sources',()=>openOptions(meta,target,episodeName)));
     if(options.length)panel.append(element('p','Check again and Retry & Play use cached copies only. Prepare & Play can start a TorBox download, including a containing torrent larger than the episode shown here.','play-fallback-note'));
     const diagnostic=playbackFailureDetails(target,sources,failure,blocked?0:browserPreparationOptions(applySourceMemory(target,sources),target.type,resolution,getSettings().sourceSizeProfile,sources.length).length);
     const details=element('details'),pre=element('pre',JSON.stringify(diagnostic,null,2)),copied=element('span','','play-fallback-note');details.hidden=true;pre.style.whiteSpace='pre-wrap';pre.style.overflowWrap='anywhere';details.append(element('summary','Playback details'),pre);
@@ -799,7 +853,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     const target={type:'movie',id:meta.id},actions=element('div','','row-actions');
     const playButton=button('Play',()=>quickPlay(meta,target,'',playButton),true);
     const shareButton=button('Share',()=>quickDriveShare(meta,target,'',shareButton));shareButton.hidden=guestMode||typeof driveTest!=='function';shareButton.classList.add('advanced-only');
-    const options=button('Options',()=>openOptions(meta,target));options.classList.add('advanced-only');actions.append(playButton);
+    const options=button('All sources',()=>openOptions(meta,target));actions.append(playButton);
     if(!guestMode&&!document.body.classList.contains('kid-mode'))actions.append(createTrailerLink(meta));
     actions.append(shareButton,options);bar.append(actions);$('episode-area').replaceChildren(bar);
     warmPlayback(target);
@@ -822,7 +876,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         const playButton=button('Play',()=>quickPlay(meta,target,episode.name,playButton),true);
         const warm=()=>{if(active&&$('title-dialog').open)warmPlayback(target);};playButton.addEventListener('focus',warm);playButton.addEventListener('pointerenter',warm);
         const shareButton=button('Share',()=>quickDriveShare(meta,target,episode.name,shareButton));shareButton.hidden=guestMode||typeof driveTest!=='function';shareButton.classList.add('advanced-only');
-        const more=button('Options',()=>openOptions(meta,target,episode.name));more.setAttribute('aria-label',`More options for ${episode.name}`);more.classList.add('advanced-only');
+        const more=button('All sources',()=>openOptions(meta,target,episode.name));more.setAttribute('aria-label',`All sources for ${episode.name}`);
         actions.append(playButton,shareButton,more);row.append(number,info,actions);
         const upcoming=upcomingEpisodeLabel(episode.released);
         if(upcoming){
@@ -867,25 +921,97 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
 
   const currentPlaybackSource=(source, recoveryContext)=>isCurrentPlaybackSource(source,recoveryContext?.sourceInfo);
 
-  function renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,page=0,recoveryContext=null){
-    area.replaceChildren(status);
-    const controls=element('div','','source-controls'),label=element('label','Resolution'),select=createResolutionSelect(resolution);label.append(select);controls.append(label);
-    if(recoveryContext)controls.append(button('Refresh results',()=>findSources(meta,target,episodeName,{recoveryContext,complete:true,refresh:true})));
-    area.append(controls);
-    const visible=filterSourcesByResolution(list,resolution);
-    if(!visible.length){
-      area.append(element('p','No sources match this resolution. Change the resolution filter to see other copies.','source-feedback'));
-      select.addEventListener('change',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,select.value,0,recoveryContext));
-      return;
-    }
-    const choices=recoveryContext?visible.filter(source=>!currentPlaybackSource(source,recoveryContext)&&!source.audioRisk&&!source.videoRisk&&source.browserUnsupported!==true&&source.memoryBad!==true&&source.memoryAudio!=='bad'):visible;
-    const best=recommendSource(choices,target.type,resolution);
-    let selecting=false;
 
+  function renderSourceTable(meta,list,target,episodeName,generation,area,status,state,recoveryContext=null){
+    area.replaceChildren(status);
+    const controls=element('div','','source-browser-controls');
+    const refresh=button('Refresh results',()=>findSources(meta,target,episodeName,{recoveryContext,refresh:true}));
+    const reset=button('Reset filters',()=>{state.filters={};drawControls();drawRows();});
+    controls.append(refresh,reset);
+    const filterPanel=element('details','','source-filter-panel'),summary=element('summary','Filters and sorting');
+    filterPanel.open=state.filterOpen===true;
+    filterPanel.addEventListener('toggle',()=>state.filterOpen=filterPanel.open);
+    const fields=element('div','','source-filter-grid');
+    filterPanel.append(summary,fields);controls.append(filterPanel);area.append(controls);
+    const results=element('div','','source-browser-results');area.append(results);
+    const shown=element('p','','source-feedback');results.append(shown);
+    const filters=()=>state.filters;
+    function drawControls(){
+      fields.replaceChildren();
+      const input=(key,label,type='text')=>{
+        const wrap=element('label',label),node=element('input');
+        node.type=type;node.value=filters()[key]||'';if(type==='number'){node.min='0';node.step='any';}
+        node.addEventListener('input',()=>{filters()[key]=node.value;drawRows();});
+        wrap.append(node);fields.append(wrap);
+      };
+      input('query','Torrent or file name');input('maxMB','Maximum size (MB)','number');input('minSeeders','Minimum seeders','number');
+      const sortLabel=element('label','Sort by'),sort=element('select');
+      for(const [value,label] of [['recommended','Recommended order'],['name','Name'],['size-small','Size (smallest first)'],['size-large','Size (largest first)'],['seeders','Seeders (most first)'],...SOURCE_FILTER_FIELDS]){
+        const option=element('option',label);option.value=value;sort.append(option);
+      }
+      sort.value=filters().sort||'recommended';sort.addEventListener('change',()=>{filters().sort=sort.value;drawRows();});sortLabel.append(sort);fields.append(sortLabel);
+      for(const [key,label] of SOURCE_FILTER_FIELDS){
+        const group=element('details','','source-filter-field'),selected=filters()[key]||[],counts=new Map();
+        for(const row of list)for(const value of manualSourceMetadata(row)[key])counts.set(value,(counts.get(value)||0)+1);
+        for(const value of selected)if(!counts.has(value))counts.set(value,0);
+        group.append(element('summary',label+(selected.length?' ('+selected.length+')':'')));
+        group.open=selected.length>0;
+        for(const [value,count] of [...counts].sort((a,b)=>a[0].localeCompare(b[0],undefined,{numeric:true}))){
+          const labelNode=element('label','','source-filter-choice'),check=element('input');check.type='checkbox';check.checked=selected.includes(value);
+          check.addEventListener('change',()=>{const set=new Set(filters()[key]||[]);check.checked?set.add(value):set.delete(value);filters()[key]=[...set];group.firstChild.textContent=label+(set.size?' ('+set.size+')':'');drawRows();});
+          labelNode.append(check,element('span',value+' ('+count+')'));group.append(labelNode);
+        }
+        fields.append(group);
+      }
+    }
+    function drawRows(){
+      results.replaceChildren(shown);
+      const visible=filterManualSources(list,filters());
+      shown.textContent=visible.length+' of '+list.length+' sources'+(state.loading?' · Checking more results…':'')+(state.limited?' · Search limit reached; additional results may exist.':'');
+      if(!visible.length){results.append(element('p',list.length?'No sources match these filters. Reset filters to see the other results.':state.loading?'Searching for sources…':'No matching sources returned by the available indexes.','source-feedback'));return;}
+      const choices=recoveryContext?visible.filter(source=>!currentPlaybackSource(source,recoveryContext)&&!source.audioRisk&&!source.videoRisk&&source.browserUnsupported!==true&&source.memoryBad!==true&&source.memoryAudio!=='bad'):visible;
+      const best=recommendSource(choices,target.type,'auto');
+      if(best){
+        const box=element('section','','recommended'),copy=element('div','','recommended-copy');
+        copy.append(element('div',recoveryContext?'Suggested alternative':'Recommended','recommended-kicker'),element('div',best.title,'recommended-title'),element('p',[best.cached?'Cached':best.cached===false?'Not cached':'Availability unknown',qualityText(best),formatBytes(best.size),sourceLanguageLabel(best)].filter(Boolean).join(' · '),'recommended-meta'));
+        const actions=element('div','','recommended-actions'),playButton=button(best.cached?'Play':'Prepare',()=>void selectSource(best),true);
+        playButton.disabled=state.loading||state.selecting;actions.append(playButton);box.append(copy,actions);results.append(box);
+      }
+      // The recommended copy is also present in the full list. No pagination or hidden incompatible rows.
+      const wrap=element('div','','source-table-wrap'),table=element('table','','source-table'),head=document.createElement('thead'),hr=document.createElement('tr');
+      for(const title of ['Torrent / file','Details','Actions'])hr.append(element('th',title));head.append(hr);table.append(head);
+      const body=document.createElement('tbody');
+      for(const source of visible){
+        const data=manualSourceMetadata(source),row=document.createElement('tr'),nameCell=element('td','','filename');
+        nameCell.append(element('strong',source.title,'source-title-cell'));
+        if(source.filename&&source.filename!==source.title)nameCell.append(element('small',source.filename,'source-name-detail'));
+        const details=element('td','','source-details-cell');
+        details.append(element('div',[formatBytes(source.size),data.resolution.join('/'),data.language.join(' / '),data.audio.join(' / '),data.availability.join(' / ')].join(' · '),'source-main-meta'));
+        const more=element('details','','source-technical'),technical=element('dl');more.append(element('summary','Technical details'));
+        for(const [key,label] of SOURCE_FILTER_FIELDS){technical.append(element('dt',label),element('dd',data[key].join(' / ')));}
+        technical.append(element('dt','Reported size'),element('dd',formatBytes(source.size)+' (may describe a pack)'),element('dt','Seeders'),element('dd',Number.isSafeInteger(source.seeders)?String(source.seeders):UNKNOWN));
+        more.append(technical);details.append(more);
+        const action=element('td','','source-row-actions');
+        const current=currentPlaybackSource(source,recoveryContext);
+        if(current){row.classList.add('source-current');const now=button('Playing now',()=>{});now.disabled=true;action.append(now);}
+        else if(source.browserUnsupported){row.classList.add('source-blocked');const blocked=button('Not playable in browser',()=>{});blocked.disabled=true;action.append(blocked);}
+        else {
+          const playButton=button(source.cached?'Play':'Prepare',()=>void selectSource(source));
+          playButton.disabled=state.loading||state.selecting||source.memoryBad||source.memoryAudio==='bad';action.append(playButton);
+        }
+        if(!guestMode&&!document.body.classList.contains('kid-mode')){
+          const avoided=source.memoryBad||source.memoryAudio==='bad';
+          const remember=button(avoided?'Allow':'Avoid',()=>{if(state.selecting)return;setSourceBad(target,source,!avoided);if(avoided)setAudioFeedback(target,source,'unknown');source.memoryBad=!avoided;if(avoided)source.memoryAudio='unknown';drawRows();});
+          remember.disabled=state.loading||state.selecting;action.append(remember);
+        }
+        row.append(nameCell,details,action);body.append(row);
+      }
+      table.append(body);wrap.append(table);results.append(wrap);
+    }
     async function selectSource(source){
-      if(selecting||!active||generation!==sourceGeneration||!$('source-dialog').open)return;
+      if(state.loading||state.selecting||!active||generation!==sourceGeneration||!$('source-dialog').open)return;
       if(currentPlaybackSource(source,recoveryContext))return;
-      selecting=true;
+      state.selecting=true;
       const started=Date.now(),originalControls=[...area.querySelectorAll('button,select')].map(node=>[node,node.disabled]);
       originalControls.forEach(([node])=>{node.disabled=true;});
       let stage='Checking TorBox connection…',timer;
@@ -909,7 +1035,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         });
         if(!alive())return;
         stage='Opening your selected copy…';report();
-        const switched=await play(result.file,selectedPlaybackContext(meta,target,episodeName,resolution,source,recoveryContext));
+        const switched=await play(result.file,selectedPlaybackContext(meta,target,episodeName,getResolution(target),source,recoveryContext));
         if(!alive())return;
         if(!switched)throw new Error('The selected copy could not start. Choose a different version or try again.');
         $('source-dialog').close();
@@ -923,58 +1049,57 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         clearInterval(timer);
         if(alive()){
           status.classList.remove('source-working');
-          selecting=false;
+          state.selecting=false;
           originalControls.forEach(([node,disabled])=>{node.disabled=disabled;});
         }
       }
     }
 
-    if(best){
-      const box=element('section','','recommended'),copy=element('div','','recommended-copy');
-      copy.append(element('div',recoveryContext?'Suggested alternative':'Recommended','recommended-kicker'),element('div',best.title,'recommended-title'),element('p',[best.cached?'Cached':'Not cached',qualityText(best),formatBytes(best.size),Number.isSafeInteger(best.seeders)?best.seeders+' seeders':''].filter(Boolean).join(' · '),'recommended-meta'));
-      const recommendedActions=element('div','','recommended-actions');
-      recommendedActions.append(button(best.cached?'Play':'Prepare',()=>void selectSource(best),true));
-      if(!guestMode&&typeof driveTest==='function')recommendedActions.append(button('Share',async()=>{try{await ensureService();const result=await readyFile(best,{signal:AbortSignal.timeout(330000),unattended:true});$('source-dialog').close();if($('title-dialog').open)$('title-dialog').close();await driveTest(result.file,selectedPlaybackContext(meta,target,episodeName,resolution,best,recoveryContext));}catch(e){status.textContent=e.message;status.classList.add('error');}}));
-      box.append(copy,recommendedActions);area.append(box);
-    }else if(recoveryContext){
-      area.append(element('p','No other compatible versions are recommended. You can try another listed copy or refresh the search.','source-feedback'));
-    }
-
-    const alternates=visible.filter(source=>source.id!==best?.id);
-    if(alternates.length){
-      const compact=typeof matchMedia==='function'&&(matchMedia('(max-width: 620px)').matches||matchMedia('(max-height: 700px)').matches),pageSize=compact?3:6,pages=Math.max(1,Math.ceil(alternates.length/pageSize)),safePage=Math.min(Math.max(0,page),pages-1);
-      const rows=alternates.slice(safePage*pageSize,(safePage+1)*pageSize);
-      const wrap=element('div','','source-table-wrap'),table=element('table','','source-table'),head=document.createElement('thead'),hr=document.createElement('tr');
-      for(const title of ['Filename','Size','Seeders','Quality','TorBox',''])hr.append(element('th',title));head.append(hr);table.append(head);const body=document.createElement('tbody');
-      for(const source of rows){
-        const row=document.createElement('tr'),nameCell=element('td','','filename');
-        nameCell.append(element('span',source.title,'source-title-cell'),element('small',[formatBytes(source.size),Number.isSafeInteger(source.seeders)?source.seeders+' seeders':'seeders —',qualityText(source),source.cached?'Cached':source.cached===false?'Not cached':'Cache ?'].join(' · '),'source-mobile-meta'));
-        row.append(nameCell,element('td',formatBytes(source.size)),element('td',Number.isSafeInteger(source.seeders)?String(source.seeders):'—'),element('td',qualityText(source)),element('td',source.cached?'Cached':source.cached===false?'Not cached':'Unknown',source.cached?'cache-yes':'cache-no'));
-        const action=document.createElement('td');
-        if(currentPlaybackSource(source,recoveryContext)){
-          row.classList.add('source-current');const current=button('Playing now',()=>{});current.disabled=true;current.title='This is the copy currently playing';action.append(current);
-        }else if(source.browserUnsupported){
-          row.classList.add('source-blocked');const unsupported=button('Not playable',()=>{});unsupported.disabled=true;unsupported.title=source.hint||'This container cannot play in Android Chrome';action.append(unsupported);
-        }else if(source.memoryBad||source.memoryAudio==='bad'){
-          row.classList.add('source-blocked');const allow=button('Allow',()=>{setSourceBad(target,source,false);setAudioFeedback(target,source,'unknown');findSources(meta,target,episodeName,{recoveryContext,complete:!!recoveryContext});});allow.title='Remove this source from the local bad-source list';action.append(allow);
-        }else action.append(button(source.cached?'Play':'Prepare',()=>void selectSource(source)));
-        row.append(action);body.append(row);
-      }
-      table.append(body);wrap.append(table);area.append(wrap);
-      if(pages>1){
-        const pager=element('nav','','source-pager'),prev=button('‹',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,safePage-1,recoveryContext)),next=button('›',()=>renderSourceTable(meta,list,target,episodeName,generation,area,status,resolution,safePage+1,recoveryContext));
-        prev.disabled=safePage===0;next.disabled=safePage===pages-1;pager.append(prev,element('span',(safePage+1)+' / '+pages),next);area.append(pager);
-      }
-    }
-    select.addEventListener('change',()=>{setResolution(select.value);renderSourceTable(meta,list,target,episodeName,generation,area,status,select.value,0,recoveryContext);});
+    drawControls();drawRows();
   }
 
-  async function findSources(meta,target,episodeName='',{recoveryContext=null,complete=false,refresh=false}={}){
-    cancelSource();const generation=sourceGeneration;sourceAbort=new AbortController();const area=$('source-options'),status=element('p','Searching for versions…','status subtle-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');status.classList.add('source-working');area.replaceChildren(status);
+  async function findSources(meta,target,episodeName='',{recoveryContext=null,complete=true,refresh=false}={}){
+    cancelSource();const generation=sourceGeneration;sourceAbort=new AbortController();
+    const area=$('source-options'),status=element('p','Searching all source indexes…','status subtle-status source-working');
+    status.setAttribute('role','status');status.setAttribute('aria-live','polite');area.replaceChildren(status);
     const alive=()=>active&&generation===sourceGeneration&&$('source-dialog').open;
+    const state={filters:{},loading:true,selecting:false,limited:false},list=[];
+    const warnings=new Set();
+    const started=Date.now();
+    let stage='Searching all source indexes…';
+    const tick=()=>{if(alive()&&state.loading)status.textContent=stage+' · '+Math.floor((Date.now()-started)/1000)+'s';};
+    const timer=setInterval(tick,1000);
     try{
-      const result=await registeredSources(target,sourceAbort.signal,{complete:complete||!!recoveryContext,refresh});if(!alive())return;status.classList.remove('source-working');status.textContent=result.warning||(recoveryContext?'Found '+result.sources.length+' versions. Select another copy below; the current video can keep playing while TorBox prepares it.':'Found '+result.sources.length+' versions. Choose a copy to start.');renderSourceTable(meta,result.sources,target,episodeName,generation,area,status,recoveryContext?'auto':getResolution(target),0,recoveryContext);
-    }catch(e){if(alive()){status.classList.remove('source-working');status.textContent=e.message;status.classList.add('error');area.append(button('Retry',()=>findSources(meta,target,episodeName,{recoveryContext,complete,refresh:true})));}}
+      await ensureService();
+      const lookup=await loadPublicSources(target,{signal:sourceAbort.signal,api,complete:true,refresh,all:true,withMetadata:true});
+      if(!alive())return;
+      state.limited=lookup.limited;if(lookup.warning)warnings.add(lookup.warning);if(!lookup.complete)warnings.add('Some source indexes have not completed.');
+      const raw=lookup.sources;
+      for(let offset=0;offset<raw.length;offset+=MAX_SOURCES){
+        stage='Checking TorBox availability '+Math.min(offset+MAX_SOURCES,raw.length)+' of '+raw.length;tick();
+        const batch=raw.slice(offset,offset+MAX_SOURCES);
+        try{
+          const result=await api('/api/discover/sources',{method:'POST',data:{target,sources:batch},signal:AbortSignal.any([sourceAbort.signal,AbortSignal.timeout(30000)])});
+          if(!alive())return;
+          if(result.warning)warnings.add(result.warning);
+          const known=new Set(list.map(s=>s.hash+':'+s.filename));
+          for(const source of applyDeviceVideoSupport(applySourceMemory(target,result.sources||[]),hevcSupport)){
+            const key=source.hash+':'+source.filename;if(!known.has(key)){known.add(key);list.push(source);}
+          }
+        }catch(error){
+          if(!alive())return;
+          warnings.add('Some sources could not be registered: '+(error.message||'Try refreshing.'));
+          break;
+        }
+        if(offset+MAX_SOURCES<raw.length)renderSourceTable(meta,list,target,episodeName,generation,area,status,state,recoveryContext);
+      }
+      if(!alive())return;
+      state.loading=false;status.classList.remove('source-working');
+      status.textContent='Found '+list.length+' versions. '+[...warnings].join(' ');
+      renderSourceTable(meta,list,target,episodeName,generation,area,status,state,recoveryContext);
+    }catch(e){
+      if(alive()){state.loading=false;status.classList.remove('source-working');status.textContent=e.message;status.classList.add('error');area.append(button('Retry',()=>findSources(meta,target,episodeName,{recoveryContext,complete:true,refresh:true})));}
+    }finally{clearInterval(timer);}
   }
 
   async function prepareNext(context,{signal,preferredTorrentHash=''}={}){

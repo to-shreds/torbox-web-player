@@ -1,5 +1,5 @@
 import {createWatchParty} from './watch-party.js?v=release-1.2.8-party.1';
-import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.20-episode-dates.1';
+import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.22-all-sources-external.1';
 import { getRatingsKey, setRatingsKey } from './title-ratings.js?v=release-1.2.16-details.1';
 import { diagnosePlaybackFailure } from './playback-errors.js?v=release-1.2.8-party.1';
 import { PlaybackAudioCheck } from './playback-lifecycle.js?v=release-1.2.16-details.1';
@@ -97,6 +97,7 @@ function updatePlayerVersionActions(){
     ||!video||video.readyState<1||video.seeking
     ||!['movie','series'].includes(context?.playbackContext?.current?.type);
   if(toggle.disabled)closePlayerVersionMenu();
+  $('player-all-sources').disabled=!context?.playbackContext?.current||context.recovering===true||guestMode||watchParty?.isActive()===true;
 }
 function updatePlayerModeActions(){
   const fs=$('toggle-fullscreen'),pip=$('toggle-pip'),shell=playerMediaShell(),video=active?.video;
@@ -1029,6 +1030,7 @@ async function changePlayerVersion(){
 }
 $('player-new-version').addEventListener('click',()=>{void changePlayerVersion();});
 $('player-browse-versions').addEventListener('click',()=>{closePlayerVersionMenu();active?.browseAllVersions?.();});
+$('player-all-sources').addEventListener('click',()=>{closePlayerVersionMenu();active?.browseAllVersions?.();});
 $('keep-watching').addEventListener('click',()=>{
   if(!active)return;
   const block=canStartKidPlayback(viewer,active.playbackContext);if(!block.allowed){hideStillWatchingPrompt();showKidLimit(block);return;}
