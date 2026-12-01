@@ -1,0 +1,10 @@
+{
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "static",
+  "functions": {
+    "api/discover.js": {
+      "maxDuration": 60
+    }
+  }
+}
