@@ -115,7 +115,7 @@ test('all title enrichment modules are served as exact same-origin JavaScript as
   }
 });
 
-test('served HTML CSP permits the exact rating providers while scripts and API responses stay restricted', async t => {
+test('served HTML CSP permits the exact rating providers and AI endpoint while scripts and API responses stay restricted', async t => {
   const { call } = await fixture(t);
   const response = await call('/'), html = await response.text();
   const headerPolicy = response.headers.get('content-security-policy');
@@ -127,7 +127,7 @@ test('served HTML CSP permits the exact rating providers while scripts and API r
   assert.deepEqual(new Set(directives['connect-src']), new Set([
     "'self'", 'https://torbox-web-player-key.onrender.com', 'https://api-player.redbull.com',
     'https://sports-desk-links.onrender.com', 'https://api.trakt.tv',
-    'https://www.omdbapi.com', 'https://query.wikidata.org'
+    'https://www.omdbapi.com', 'https://query.wikidata.org', 'https://stremio-web-ai.vercel.app'
   ]));
   assert.deepEqual(directives['script-src'], ["'self'"]);
   assert.deepEqual(directives['style-src'], ["'self'"]);
@@ -135,5 +135,5 @@ test('served HTML CSP permits the exact rating providers while scripts and API r
   assert.ok(!directives['frame-src'].some(origin => origin.includes('youtube')));
   const apiPolicy = (await call(similarPath)).headers.get('content-security-policy');
   assert.ok(apiPolicy.includes("connect-src 'self';"));
-  assert.ok(!apiPolicy.includes('omdbapi.com') && !apiPolicy.includes('wikidata.org'));
+  assert.ok(!apiPolicy.includes('omdbapi.com') && !apiPolicy.includes('wikidata.org') && !apiPolicy.includes('stremio-web-ai.vercel.app'));
 });
