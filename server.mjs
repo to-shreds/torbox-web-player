@@ -104,6 +104,7 @@ const publicFiles = new Map([
   ['/icon.svg', ['icon.svg', 'image/svg+xml; charset=utf-8']],
   ['/playback-errors.js', ['playback-errors.js', 'text/javascript; charset=utf-8']],
   ['/discover.js', ['discover.js', 'text/javascript; charset=utf-8']],
+  ['/ai-discovery.js', ['ai-discovery.js', 'text/javascript; charset=utf-8']],
   ['/source-client.js', ['source-client.js', 'text/javascript; charset=utf-8']],
   ['/discover.css', ['discover.css', 'text/css; charset=utf-8']],
   ['/password.js', ['password.js', 'text/javascript; charset=utf-8']],
