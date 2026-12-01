@@ -54,6 +54,23 @@ async function setup(t, versions) {
     assert.ok(prepares.every(body => body.onlyCached === true));
   });
   await page.goto(fixture.origin); await page.waitForSelector('#workspace:not([hidden])');
+  // Capture the first recovery transition before starting playback. The
+  // message can be replaced by "Opening" between Playwright polling frames,
+  // especially when the next source is already prepared. Preserve the
+  // actual pause position rather than sampling a later video after the switch.
+  await page.evaluate(() => {
+    window.__firstSoundRecovery = null;
+    const message = document.querySelector('#player-message');
+    new MutationObserver(records => {
+      if (window.__firstSoundRecovery) return;
+      for (const record of records) {
+        if (![...record.addedNodes].some(node => /checking version 2 for sound/i.test(node.textContent || ''))) continue;
+        const video = document.querySelector('#video-slot video');
+        if (video && Number.isFinite(video.currentTime)) window.__firstSoundRecovery = { position: video.currentTime, title: document.querySelector('#playing-title').textContent };
+        break;
+      }
+    }).observe(message, { childList: true });
+  });
   await page.locator('#catalog-type').selectOption('series');
   await page.locator('#catalog-grid button').first().click();
   await page.locator('#episode-area button').filter({ hasText: /^Play$/ }).first().click();
@@ -71,8 +88,10 @@ test('three silent untagged versions are checked by sound until a version with a
     ['Fixture.Show.S01E01.One.WEBRip.x264-CCC.mp4', 'eac3'],
     ['Fixture.Show.S01E01.One.720p.WEB.h264-DDD.mkv', 'aac'],
   ]);
-  await page.waitForFunction(() => /checking version 2 for sound/i.test(document.querySelector('#player-message').textContent), null, { timeout: 30000 });
-  const origin = (await page.evaluate(() => document.querySelector('#video-slot video')?.currentTime)) ?? 0;
+  await page.waitForFunction(() => Number.isFinite(window.__firstSoundRecovery?.position), null, { timeout: 30000 });
+  const firstRecovery = await page.evaluate(() => window.__firstSoundRecovery);
+  assert.match(firstRecovery.title, /AAA/, 'capture the first silent source, not a later replacement');
+  const origin = firstRecovery.position;
   await page.waitForFunction(() => { const video = document.querySelector('#video-slot video'); return video?.webkitAudioDecodedByteCount > 0 && /DDD/.test(document.querySelector('#playing-title').textContent) && !video.paused; }, null, { timeout: 90000 });
   const recovered = await videoState(page);
   assert.equal(fixture.control.playbackCalls, 4, 'each silent version is replaced exactly once');
