@@ -1,22 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { discover, normalizeInput, authorized, parseSuggestions, callProvider, createHandler, OPENROUTER, ONEMIN } from '../lib/discover.mjs';
+import { discover, normalizeInput, authorized, parseSuggestions, callProvider, createHandler, OPENROUTER, ONEMIN, FREE_BACKUPS } from '../lib/discover.mjs';
 const env={OPENROUTER_API_KEY:'fake-or',ONEMIN_API_KEY:'fake-1min',AI_ACCESS_TOKEN:'test-token-123456789012345678901234567890'};
 const content=JSON.stringify({message:'Likely match',titles:[{title:'Groundhog Day',year:1993,type:'movie',reason:'Repeating day.',imdbId:'tt0107048'}]});
 const good=(model='test-free',usage={prompt_tokens:20,completion_tokens:30,cost:0})=>new Response(JSON.stringify({model,choices:[{message:{content},finish_reason:'stop'}],usage}),{status:200});
 test('free route only, no paid model or fallback on success',async()=>{
   let calls=[];const result=await discover({query:'a repeating day',model:'paid',count:1},{env,fetchFn:async(url,opts)=>{calls.push({url,body:JSON.parse(opts.body),auth:opts.headers.Authorization});return good();}});
-  assert.equal(calls.length,1);assert.equal(calls[0].url,OPENROUTER);assert.equal(calls[0].body.model,'openrouter/free');assert.equal(calls[0].auth,'Bearer fake-or');assert.equal(result.provider,'openrouter');assert.equal(result.titles[0].year,1993);
+  assert.equal(calls.length,1);assert.equal(calls[0].url,OPENROUTER);assert.equal(calls[0].body.model,'openrouter/free');assert.equal(calls[0].auth,'Bearer fake-or');assert.deepEqual(calls[0].body.provider.max_price,{prompt:0,completion:0});assert.equal(result.provider,'openrouter');assert.equal(result.titles[0].year,1993);
 });
-test('429, transport failure, invalid JSON, refusal and truncation fall back once',async()=>{
-  for(const failure of [()=>new Response('',{status:429}),()=>{throw new Error('timeout')},()=>new Response('bad',{status:200}),()=>new Response(JSON.stringify({choices:[{message:{refusal:'no'},finish_reason:'stop'}]})),()=>new Response(JSON.stringify({choices:[{message:{content},finish_reason:'length'}]}))]){
-    let urls=[];let result=await discover({query:'test',fallbackModel:'arbitrary'},{env,fetchFn:async(url,opts)=>{urls.push(url);if(url===OPENROUTER)return failure();assert.equal(JSON.parse(opts.body).model,'gpt-4.1-mini');return good('gpt-4.1-mini')}});
-    assert.deepEqual(urls,[OPENROUTER,ONEMIN]);assert.equal(result.provider,'1min');assert.equal(result.fallback,true);assert.equal(result.usage.costUsd,undefined);
+test('upstream 429, transport failure, bad JSON and truncation try a free backup before 1min',async()=>{
+  for(const failure of [()=>new Response('',{status:429}),()=>{throw new Error('timeout')},()=>new Response('bad',{status:200}),()=>new Response(JSON.stringify({choices:[{message:{content:'{"titles":['},finish_reason:'length'}]}))]){
+    let calls=[];let result=await discover({query:'test',fallbackModel:'arbitrary'},{env,fetchFn:async(url,opts)=>{calls.push({url,body:JSON.parse(opts.body)});if(url===OPENROUTER)return failure();assert.equal(JSON.parse(opts.body).model,'gpt-4.1-mini');return good('gpt-4.1-mini')}});
+    assert.deepEqual(calls.map(x=>x.url),[OPENROUTER,OPENROUTER,ONEMIN]);assert.deepEqual(calls[1].body.models,FREE_BACKUPS);assert.equal(calls[1].body.response_format.type,'json_object');assert.deepEqual(calls[1].body.provider.max_price,{prompt:0,completion:0});assert.equal(result.provider,'1min');assert.equal(result.fallback,true);assert.equal(result.usage.costUsd,undefined);
   }
 });
-test('free-only and cost guard prohibit paid fallback',async()=>{
-  let n=0;await assert.rejects(discover({query:'test',freeOnly:true},{env,fetchFn:async()=>{n++;return new Response('',{status:503})}}),/FREE_UNAVAILABLE/);assert.equal(n,1);
-  n=0;await assert.rejects(discover({query:'test'},{env,fetchFn:async()=>{n++;return good('unexpected',{cost:.01})}}),/FREE_COST_GUARD/);assert.equal(n,1);
+test('free backup can recover without consuming 1min credits; excludes the previous known model',async()=>{
+  let calls=[];const result=await discover({query:'test',freeOnly:true},{env,fetchFn:async(url,opts)=>{calls.push({url,body:JSON.parse(opts.body)});if(calls.length===1)return Response.json({model:FREE_BACKUPS[0],choices:[{message:{content:'malformed'},finish_reason:'stop'}]});return good(FREE_BACKUPS[1]);}});
+  assert.equal(result.provider,'openrouter');assert.equal(calls.length,2);assert.deepEqual(calls[1].body.models,[FREE_BACKUPS[1]]);assert.ok(calls.every(c=>c.url===OPENROUTER));
+});
+test('free-only, explicit refusal and cost guard prohibit paid fallback',async()=>{
+  let n=0;await assert.rejects(discover({query:'test',freeOnly:true},{env,fetchFn:async()=>{n++;return new Response('',{status:503})}}),/FREE_UNAVAILABLE/);assert.equal(n,2);
+  n=0;await assert.rejects(discover({query:'test'},{env,fetchFn:async()=>{n++;return good('unexpected',{cost:'0.01'})}}),/FREE_COST_GUARD/);assert.equal(n,1);
+  n=0;await assert.rejects(discover({query:'test'},{env,fetchFn:async()=>{n++;return Response.json({choices:[{message:{refusal:'no'},finish_reason:'stop'}]})}}),/AI_REFUSED/);assert.equal(n,1);
+});
+test('account-wide rate limit skips redundant free retry and can use authorized fallback',async()=>{
+  const limited=()=>Response.json({error:{code:429,metadata:{limit_source:'openrouter_free_tier_per_minute'}}},{status:429});
+  let urls=[];await assert.rejects(discover({query:'test',freeOnly:true},{env,fetchFn:async(url)=>{urls.push(url);return limited()}}),/AI_RATE_LIMITED/);assert.deepEqual(urls,[OPENROUTER]);
+  urls=[];const result=await discover({query:'test'},{env,fetchFn:async(url)=>{urls.push(url);return url===OPENROUTER?limited():good('gpt-4.1-mini')}});assert.equal(result.provider,'1min');assert.deepEqual(urls,[OPENROUTER,ONEMIN]);
+});
+test('complete JSON marked length and numeric string years remain usable',async()=>{
+  let n=0;const result=await discover({query:'test',freeOnly:true},{env,fetchFn:async()=>{n++;const obj=JSON.parse(content);obj.titles[0].year='1993';return Response.json({choices:[{message:{content:JSON.stringify(obj)},finish_reason:'length'}],usage:{cost:0}})}});
+  assert.equal(result.titles[0].year,1993);assert.equal(n,1);
+});
+test('diagnostic logging never includes query, authorization or raw provider errors',async()=>{
+  const entries=[];let n=0;await discover({query:'secret-user-query',freeOnly:true},{env,logger:e=>entries.push(e),fetchFn:async()=>{n++;return n===1?Response.json({error:{code:503,message:'private-provider-details'}},{status:503}):good(FREE_BACKUPS[0])}});
+  assert.equal(entries.length,2);assert.equal(entries[0].reason,'UPSTREAM_UNAVAILABLE');assert.equal(entries[1].outcome,'success');assert.ok(!/secret-user-query|private-provider-details|fake-or/.test(JSON.stringify(entries)));
 });
 test('bounds, schema, duplicate removal and input sanitization',()=>{
   const i=normalizeInput({query:'x'.repeat(2000),count:100,context:[{query:'a'},{query:'b'},{query:'c'}],preferences:Array(40).fill('title'),fallbackModel:'not-supported'});
@@ -48,16 +66,21 @@ test('anonymous free discovery works without a code and ignores requests for pai
   let urls=[];const h=createHandler({env,fetchFn:async(url,opts)=>{urls.push(url);assert.equal(JSON.parse(opts.body).model,'openrouter/free');return good()}});
   const r=mockRes();await h(publicReq('public request',{freeOnly:false,fallbackModel:'gpt-4.1-mini'}),r);assert.equal(r.statusCode,200);assert.equal(r.data.provider,'openrouter');assert.deepEqual(urls,[OPENROUTER]);
   const h2=createHandler({env,fetchFn:async(url)=>{urls.push(url);return new Response('',{status:429})}});
-  const b=mockRes();await h2(publicReq('free exhausted',{freeOnly:false}),b);assert.equal(b.statusCode,503);assert.equal(b.data.error,'FREE_UNAVAILABLE');assert.deepEqual(urls,[OPENROUTER,OPENROUTER]);
+  const b=mockRes();await h2(publicReq('free exhausted',{freeOnly:false}),b);assert.equal(b.statusCode,503);assert.equal(b.data.error,'FREE_UNAVAILABLE');assert.deepEqual(urls,[OPENROUTER,OPENROUTER,OPENROUTER]);
 });
 test('public requests cannot reuse paid cache or coalesce with an authorized paid fallback',async()=>{
   const urls=[];const h=createHandler({env,fetchFn:async(url)=>{urls.push(url);if(url===OPENROUTER)return new Response('',{status:429});return good('gpt-4.1-mini')}});
   const a=mockRes(),b=mockRes();await h(req('same'),a);assert.equal(a.data.provider,'1min');
   await h(publicReq('same',{freeOnly:false}),b);assert.equal(b.statusCode,503);assert.equal(b.data.error,'FREE_UNAVAILABLE');
-  assert.deepEqual(urls,[OPENROUTER,ONEMIN,OPENROUTER]);
+  assert.deepEqual(urls,[OPENROUTER,OPENROUTER,ONEMIN,OPENROUTER,OPENROUTER]);
   const cached=mockRes();await h(req('same'),cached);assert.equal(cached.data.provider,'1min');assert.equal(cached.data.cached,true);
 });
 test('free request does not authorize paid fallback even if access token not configured',async()=>{
   const h=createHandler({env:{OPENROUTER_API_KEY:'fake-or',ONEMIN_API_KEY:'fake-one'},fetchFn:async(url)=>{assert.equal(url,OPENROUTER);return new Response('',{status:503})}});
   const r=mockRes();await h(publicReq('free'),r);assert.equal(r.statusCode,503);assert.equal(r.data.error,'FREE_UNAVAILABLE');
+});
+
+test('HTTP handler reports account-wide rate limit rather than generic unavailability',async()=>{
+  const h=createHandler({env,logger:()=>{},fetchFn:async()=>Response.json({error:{code:429,metadata:{limit_source:'openrouter_free_tier_per_day'}}},{status:429})});
+  const res=mockRes();await h(publicReq('free quota'),res);assert.equal(res.statusCode,429);assert.equal(res.data.error,'AI_RATE_LIMITED');assert.equal(res.data.diagnostic.reason,'ACCOUNT_RATE_LIMIT');assert.equal(res.headers['Retry-After'],'60');
 });
