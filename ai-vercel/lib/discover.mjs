@@ -78,8 +78,8 @@ export async function discover(raw,options={}){
   const input=normalizeInput(raw);
   try{return await callProvider('openrouter',input,options)}
   catch(error){
-    if(input.freeOnly){throw new Error('FREE_UNAVAILABLE')}
     if(error?.message==='NONZERO_COST')throw new Error('FREE_COST_GUARD');
+    if(input.freeOnly){throw new Error('FREE_UNAVAILABLE')}
     try{return {...await callProvider('1min',input,options),fallback:true}}
     catch{throw new Error('AI_UNAVAILABLE')}
   }
@@ -93,12 +93,20 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now}={}){
     if(origin){res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type');res.setHeader('Access-Control-Max-Age','600');}
     if(req.method==='OPTIONS')return res.status(204).end();
     if(req.method!=='POST')return res.status(405).json({error:'METHOD_NOT_ALLOWED'});
-    if(!authorized(req.headers.authorization,env.AI_ACCESS_TOKEN))return res.status(401).json({error:'AI_ACCESS_REQUIRED'});
+    // No access code is required for free discovery. A supplied code must
+    // authenticate before it can authorize use of the credit-bearing fallback.
+    const header=req.headers.authorization;
+    const paidAccess=authorized(header,env.AI_ACCESS_TOKEN);
+    if(header!==undefined&&!paidAccess)return res.status(401).json({error:'AI_ACCESS_REQUIRED'});
+    if(!paidAccess&&!ALLOWED_ORIGINS.has(origin))return res.status(403).json({error:'ORIGIN_DENIED'});
     if(!String(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))return res.status(415).json({error:'JSON_REQUIRED'});
     if(Number(req.headers['content-length']||0)>18000)return res.status(413).json({error:'REQUEST_TOO_LARGE'});
     let input;
     try{const raw=typeof req.body==='string'?JSON.parse(req.body):req.body;if(JSON.stringify(raw??null).length>18000)throw new Error('INVALID_REQUEST');input=normalizeInput(raw);}
     catch{return res.status(400).json({error:'INVALID_REQUEST'});}
+    // Enforce the paid boundary before cache lookup/coalescing. An anonymous
+    // request cannot join a credit-bearing request, even with freeOnly:false.
+    if(!paidAccess)input.freeOnly=true;
     const cacheKey=keyFor(JSON.stringify(input)).toString('hex'),at=now(),old=cache.get(cacheKey);
     if(old&&old.until>at)return res.status(200).json({...old.value,cached:true,usage:{},cachedFrom:old.value.provider});
     if(inflight.has(cacheKey)){try{return res.status(200).json({...await inflight.get(cacheKey),cached:true,usage:{}})}catch{return res.status(503).json({error:'AI_UNAVAILABLE'})}}

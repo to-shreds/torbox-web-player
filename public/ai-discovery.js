@@ -51,10 +51,11 @@ export function buildAiInput(query,prefs,context=[],recent=[],watchlist=[]){
   const unique=values=>[...new Set(values.filter(Boolean))].slice(0,20);
   return {query:clean(query,1000),count:p.count,freeOnly:p.freeOnly,fallbackModel:p.fallbackModel,context:context.slice(-2).map(row=>({query:clean(row.query,300),titles:(row.titles||[]).slice(0,12).map(v=>clean(v,130))})),preferences:unique([...(p.includeWatchlist?watch.map(r=>'Saved: '+titleLabel(r)):[]),...(p.includeHistory?history.map(r=>'Recently watched: '+titleLabel(r)):[])]),exclude:p.excludeWatched?unique(history.filter(r=>r.completed).map(titleLabel)):[]};
 }
-const ERRORS={AI_ACCESS_REQUIRED:'The AI access code was not accepted. Enter it again.',AI_RATE_LIMITED:'Too many AI requests. Wait a moment and try again.',FREE_UNAVAILABLE:'Free models are temporarily unavailable. Free-only mode is on.',FREE_COST_GUARD:'A non-free OpenRouter response was rejected. Try again later.',AI_UNAVAILABLE:'Both AI providers are temporarily unavailable. Normal search still works.',INVALID_REQUEST:'Enter a movie or TV question.'};
+const ERRORS={AI_ACCESS_REQUIRED:'The AI access code was not accepted. Enter it again.',AI_RATE_LIMITED:'Too many AI requests. Wait a moment and try again.',FREE_UNAVAILABLE:'Free models are temporarily unavailable. Try again later, or enable the optional 1min.AI fallback.',FREE_COST_GUARD:'A non-free OpenRouter response was rejected. Try again later.',AI_UNAVAILABLE:'Both AI providers are temporarily unavailable. Normal search still works.',INVALID_REQUEST:'Enter a movie or TV question.'};
 export async function requestAi(input,token,{signal,fetchFn=fetch}={}){
-  if(!tokenValid(token))throw Object.assign(new Error('Enter your private AI access code.'),{code:'AI_ACCESS_REQUIRED'});
-  const response=await fetchFn(AI_ENDPOINT,{method:'POST',mode:'cors',credentials:'omit',redirect:'error',cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(input),signal});
+  if(token&&!tokenValid(token))throw Object.assign(new Error('Enter a valid fallback access code, or leave it blank.'),{code:'AI_ACCESS_REQUIRED'});
+  const paid=!!token&&input.freeOnly!==true;
+  const response=await fetchFn(AI_ENDPOINT,{method:'POST',mode:'cors',credentials:'omit',redirect:'error',cache:'no-store',headers:{...(paid?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},body:JSON.stringify({...input,freeOnly:!paid}),signal});
   let data;try{data=await response.json()}catch{throw new Error('AI service is temporarily unavailable. Normal search still works.')}
   if(!response.ok){const code=typeof data?.error==='string'?data.error:'';throw Object.assign(new Error(ERRORS[code]||'AI service is temporarily unavailable. Normal search still works.'),{code})}
   if(!['openrouter','1min'].includes(data?.provider)||typeof data?.message!=='string'||!Array.isArray(data?.titles))throw new Error('AI returned an unreadable response. Try again.');
@@ -69,7 +70,7 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
   const selected=()=>viewerKey(viewer());
   const available=()=>canUse()&&aiPreferences(selected()).enabled;
   const syncSettings=()=>{const p=aiPreferences(selected());for(const [k,id] of Object.entries(labels)){const node=$(id);if(node.type==='checkbox')node.checked=p[k];else node.value=String(p[k])}settings.hidden=!canUse();$('ai-fallback-model').disabled=p.freeOnly};
-  const syncAccess=()=>{const has=!!accessToken();$('ai-access-wrap').hidden=has;$('ai-forget-access').hidden=!has;if(has)$('ai-access-code').value=''};
+  const syncAccess=()=>{const has=!!accessToken(),freeOnly=aiPreferences(selected()).freeOnly;$('ai-access-wrap').hidden=has||freeOnly;$('ai-forget-access').hidden=!has;if(has||freeOnly){$('ai-access-code').value='';$('ai-access-wrap').open=false}};
   function setWorking(on){
     working=on;$('ai-submit').disabled=on;$('ai-cancel').hidden=!on;$('ai-query').disabled=on;$('ai-new-chat').disabled=on;
     for(const node of dialog.querySelectorAll('[data-ai-prompt]'))node.disabled=on;
@@ -78,11 +79,11 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
   }
   function stop(){serial++;controller?.abort();controller=null;setWorking(false)}
   function reset(){stop();context=[];$('ai-query').value='';$('ai-access-code').value='';$('ai-grid').replaceChildren();$('ai-answer').textContent='';$('ai-usage').textContent='';status('');if(dialog.open)dialog.close();currentViewer=selected();syncAccess()}
-  function refresh(){if(currentViewer!==selected()){reset();currentViewer=selected()}syncSettings();openButton.hidden=!available();if(!available()&&dialog.open)reset()}
+  function refresh(){if(currentViewer!==selected()){reset();currentViewer=selected()}syncSettings();syncAccess();openButton.hidden=!available();if(!available()&&dialog.open)reset()}
   function open(query=''){
     refresh();if(!available())return;if(query)$('ai-query').value=clean(query,1000);
     syncAccess();if(!dialog.open)dialog.showModal();
-    if(accessToken())$('ai-query').focus();else $('ai-access-code').focus();
+    $('ai-query').focus();
   }
   function saveSettings(){
     if(!canUse())return;const raw={};
@@ -96,7 +97,7 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
   $('ai-cancel').addEventListener('click',()=>{stop();status('Search cancelled.')});
   $('ai-new-chat').addEventListener('click',()=>{context=[];$('ai-query').value='';$('ai-grid').replaceChildren();$('ai-answer').textContent='';$('ai-usage').textContent='';status('');$('ai-query').focus()});
   $('ai-clear-history').addEventListener('click',()=>{reset();status('AI conversation cleared.')});
-  for(const id of ['ai-forget-access','ai-settings-forget'])$(id).addEventListener('click',()=>{stop();forgetToken();$('ai-access-code').value='';syncAccess();status('Access code removed from this device.')});
+  for(const id of ['ai-forget-access','ai-settings-forget'])$(id).addEventListener('click',()=>{stop();forgetToken();$('ai-access-code').value='';syncAccess();status('Fallback access code removed. Free searches still work.')});
   for(const node of dialog.querySelectorAll('[data-ai-prompt]'))node.addEventListener('click',()=>{
     if(!available()||working)return;
     if(node.dataset.aiHistory==='true'){setPrefs(selected(),{...aiPreferences(selected()),includeHistory:true});syncSettings()}
@@ -104,9 +105,9 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
   });
   $('ai-form').addEventListener('submit',async event=>{
     event.preventDefault();if(working||!available()||!dialog.open)return;
-    const query=clean($('ai-query').value,1000),entered=$('ai-access-code').value.trim(),token=accessToken()||entered;
+    const query=clean($('ai-query').value,1000),prefs=aiPreferences(selected()),entered=prefs.freeOnly?'':$('ai-access-code').value.trim(),token=prefs.freeOnly?'':accessToken()||entered;
     if(!query){status('Describe what you want to watch.',true);$('ai-query').focus();return}
-    if(!tokenValid(token)){status('Enter your private AI access code.',true);$('ai-access-code').focus();return}
+    if(token&&!tokenValid(token)){status('Enter a valid fallback access code, or leave it blank.',true);$('ai-access-wrap').open=true;$('ai-access-code').focus();return}
     const selectedViewer=selected(),generation=++serial;controller=new AbortController();
     const current=()=>generation===serial&&!controller?.signal.aborted&&dialog.open&&available()&&selectedViewer===selected();
     const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(65000)]);
@@ -114,7 +115,7 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
     $('ai-grid').replaceChildren();$('ai-answer').textContent='';$('ai-usage').textContent='';phase='Searching with AI';status(phase+'…');setWorking(true);
     try{
       const result=await requestAi(input,token,{signal});if(!current())return;
-      if(entered){rememberToken(token,$('ai-remember-access').checked);$('ai-access-code').value='';syncAccess()}
+      if(entered&&token){rememberToken(token,$('ai-remember-access').checked);$('ai-access-code').value='';syncAccess()}
       phase='Checking titles against the movie catalog';status(phase+'…');
       const verified=await verifySuggestions(result.titles,api,AbortSignal.any([controller.signal,AbortSignal.timeout(50000)]),(done,total)=>{if(current()){phase='Checking titles '+done+' of '+total;status(phase+'…')}});
       if(!current())return;

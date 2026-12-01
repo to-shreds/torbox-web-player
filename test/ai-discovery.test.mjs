@@ -26,10 +26,12 @@ test('personalization is off by default, opt-in sends names only',()=>{
   const opted=buildAiInput('test',{includeHistory:true,includeWatchlist:true,excludeWatched:true,freeOnly:true,count:4,fallbackModel:'paid-model'},[{query:'before',titles:['Older']}],recent,list);
   assert.deepEqual(opted.preferences,['Saved: Saved (2001)','Recently watched: Recent']);assert.deepEqual(opted.exclude,['Recent']);assert.equal(opted.freeOnly,true);assert.equal(opted.fallbackModel,'gpt-4.1-mini');assert.ok(!JSON.stringify(opted).includes('secret-url'));assert.equal(normalizeAiPreferences({enabled:false}).enabled,false);
 });
-test('private access code and fixed destination only; no browser credentials or auto retry',async()=>{
+test('optional fallback code, fixed destination only; no browser credentials or auto retry',async()=>{
   let calls=0;const input={query:'Movie'};
   await assert.rejects(requestAi(input,'bad',{fetchFn:async()=>{calls++;}}),/access code/);assert.equal(calls,0);
   const token='test-token-123456789012345678901234567890';
   const result=await requestAi(input,token,{fetchFn:async(url,opts)=>{calls++;assert.equal(url,AI_ENDPOINT);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');assert.equal(opts.headers.Authorization,'Bearer '+token);assert.equal(JSON.parse(opts.body).query,'Movie');return Response.json({provider:'openrouter',message:'match',titles:[]})}});
   assert.equal(result.provider,'openrouter');assert.equal(calls,1);
+  for(const [prefs,code] of [[{},''],[{freeOnly:true},token]]){const result=await requestAi({...input,...prefs},code,{fetchFn:async(url,opts)=>{calls++;assert.equal(url,AI_ENDPOINT);assert.equal(opts.headers.Authorization,undefined);assert.equal(JSON.parse(opts.body).freeOnly,true);return Response.json({provider:'openrouter',message:'match',titles:[]})}});assert.equal(result.provider,'openrouter');}
+  assert.equal(calls,3);
 });

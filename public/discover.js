@@ -1,4 +1,4 @@
-import { createAiDiscovery } from './ai-discovery.js?v=release-1.2.23-ai-discovery.1';
+import { createAiDiscovery } from './ai-discovery.js?v=release-1.2.24-ai-no-code.1';
 import { getKidProfile } from './parental-controls.js?v=release-1.2.8-party.1';
 import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCounter } from './playback-lifecycle.js?v=release-1.2.16-details.1';
 import { createTrailerLink, addPosterRating, mountTitleExtras, refreshPosterRatings } from './title-details.js?v=release-1.2.16-details.1';

@@ -28,9 +28,9 @@ test('bounds, schema, duplicate removal and input sanitization',()=>{
 });
 function mockRes(){return {statusCode:200,headers:{},setHeader(k,v){this.headers[k]=v},status(n){this.statusCode=n;return this},json(data){this.data=data;return this},end(){return this}};}
 const req=(query='test',over={})=>({method:'POST',headers:{origin:'https://to-shreds.github.io',authorization:'Bearer '+env.AI_ACCESS_TOKEN,'content-type':'application/json'},body:{query},...over});
-test('reject anonymous, cross-origin, GET, bad content; preflight free',async()=>{
+test('reject missing origin, invalid code, cross-origin, GET, bad content; preflight free',async()=>{
   let n=0;const h=createHandler({env,fetchFn:async()=>{n++;return good()}});
-  for(const [request,status] of [[req('test',{headers:{}}),401],[req('test',{headers:{origin:'https://evil.example'}}),403],[req('test',{method:'GET'}),405],[req('test',{method:'OPTIONS'}),204],[req('test',{headers:{authorization:'Bearer '+env.AI_ACCESS_TOKEN}}),415],[req('',{}),400]]){
+  for(const [request,status] of [[req('test',{headers:{}}),403],[req('test',{headers:{origin:'https://to-shreds.github.io',authorization:'Bearer wrong','content-type':'application/json'}}),401],[req('test',{headers:{origin:'https://evil.example'}}),403],[req('test',{method:'GET'}),405],[req('test',{method:'OPTIONS'}),204],[req('test',{headers:{authorization:'Bearer '+env.AI_ACCESS_TOKEN}}),415],[req('',{}),400]]){
     const res=mockRes();await h(request,res);assert.equal(res.statusCode,status);
   }
   assert.equal(n,0);
@@ -41,4 +41,23 @@ test('deduplicates and caches without attributing usage again; rate limits uniqu
   const c=mockRes();await h(req(),c);assert.equal(c.data.cached,true);assert.equal(n,1);
   for(let i=0;i<11;i++){const r=mockRes();await h(req('query '+i),r);assert.equal(r.statusCode,200);}
   const blocked=mockRes();await h(req('last'),blocked);assert.equal(blocked.statusCode,429);assert.equal(n,12);
+});
+
+const publicReq=(query='test',body={})=>req(query,{headers:{origin:'https://to-shreds.github.io','content-type':'application/json'},body:{query,...body}});
+test('anonymous free discovery works without a code and ignores requests for paid fallback',async()=>{
+  let urls=[];const h=createHandler({env,fetchFn:async(url,opts)=>{urls.push(url);assert.equal(JSON.parse(opts.body).model,'openrouter/free');return good()}});
+  const r=mockRes();await h(publicReq('public request',{freeOnly:false,fallbackModel:'gpt-4.1-mini'}),r);assert.equal(r.statusCode,200);assert.equal(r.data.provider,'openrouter');assert.deepEqual(urls,[OPENROUTER]);
+  const h2=createHandler({env,fetchFn:async(url)=>{urls.push(url);return new Response('',{status:429})}});
+  const b=mockRes();await h2(publicReq('free exhausted',{freeOnly:false}),b);assert.equal(b.statusCode,503);assert.equal(b.data.error,'FREE_UNAVAILABLE');assert.deepEqual(urls,[OPENROUTER,OPENROUTER]);
+});
+test('public requests cannot reuse paid cache or coalesce with an authorized paid fallback',async()=>{
+  const urls=[];const h=createHandler({env,fetchFn:async(url)=>{urls.push(url);if(url===OPENROUTER)return new Response('',{status:429});return good('gpt-4.1-mini')}});
+  const a=mockRes(),b=mockRes();await h(req('same'),a);assert.equal(a.data.provider,'1min');
+  await h(publicReq('same',{freeOnly:false}),b);assert.equal(b.statusCode,503);assert.equal(b.data.error,'FREE_UNAVAILABLE');
+  assert.deepEqual(urls,[OPENROUTER,ONEMIN,OPENROUTER]);
+  const cached=mockRes();await h(req('same'),cached);assert.equal(cached.data.provider,'1min');assert.equal(cached.data.cached,true);
+});
+test('free request does not authorize paid fallback even if access token not configured',async()=>{
+  const h=createHandler({env:{OPENROUTER_API_KEY:'fake-or',ONEMIN_API_KEY:'fake-one'},fetchFn:async(url)=>{assert.equal(url,OPENROUTER);return new Response('',{status:503})}});
+  const r=mockRes();await h(publicReq('free'),r);assert.equal(r.statusCode,503);assert.equal(r.data.error,'FREE_UNAVAILABLE');
 });
