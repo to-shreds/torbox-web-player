@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {normalizeAiPreferences,buildAiInput,catalogIdentityMatches,resolveSuggestion,verifySuggestions,requestAi,AI_ENDPOINT} from '../public/ai-discovery.js';
+const row={title:'The Office',type:'series',year:2005,imdbId:'tt0386676',reason:'Workplace comedy'};
+const us={id:'tt0386676',name:'The Office',type:'series',year:'2005–2013',poster:''};
+const uk={id:'tt0290978',name:'The Office',type:'series',year:'2001–2003',poster:''};
+test('reject wrong remake, wrong type, ambiguous year and malformed id',()=>{
+  assert.equal(catalogIdentityMatches(row,us),true);assert.equal(catalogIdentityMatches(row,uk),false);assert.equal(catalogIdentityMatches(row,{...us,type:'movie'}),false);assert.equal(catalogIdentityMatches(row,{...us,id:'https://bad'}),false);assert.equal(catalogIdentityMatches(row,{...us,year:''}),false);
+});
+test('wrong IMDb suggestion is resolved by exact catalog title/type/year, not by first card',async()=>{
+  const result=await resolveSuggestion({...row,imdbId:uk.id},async(path)=>path.includes('/meta?')?{meta:uk}:{metas:[uk,us]});
+  assert.equal(result.id,us.id);
+  assert.equal(await resolveSuggestion({...row,imdbId:''},async()=>({metas:[us,{...us,id:'tt1111111'}]})),null);
+});
+test('preserve suggestion order, deduplicate, omit hallucinations and respect cancellation',async()=>{
+  const other={title:'Fixture Show',type:'series',year:2024,imdbId:'tt1234567',reason:'Other'};
+  const m={id:other.imdbId,name:other.title,type:'series',year:'2024'};
+  const api=async path=>path.includes(us.id)?{meta:us}:path.includes(m.id)?{meta:m}:{metas:[]};
+  const result=await verifySuggestions([row,other,row,{title:'Fake',year:2005,type:'movie'}],api);
+  assert.deepEqual(result.map(r=>r.meta.id),[us.id,m.id]);
+  const c=new AbortController();c.abort();assert.deepEqual(await verifySuggestions([row],api,c.signal),[]);
+});
+test('personalization is off by default, opt-in sends names only',()=>{
+  const recent=[{title:'Recent',completed:true,position:10,poster:'secret-url',id:'tt1234567'}],list=[{name:'Saved',year:'2001',poster:'secret-url'}];
+  const normal=buildAiInput('test',{},[],recent,list);assert.deepEqual(normal.preferences,[]);assert.deepEqual(normal.exclude,[]);
+  const opted=buildAiInput('test',{includeHistory:true,includeWatchlist:true,excludeWatched:true,freeOnly:true,count:4,fallbackModel:'paid-model'},[{query:'before',titles:['Older']}],recent,list);
+  assert.deepEqual(opted.preferences,['Saved: Saved (2001)','Recently watched: Recent']);assert.deepEqual(opted.exclude,['Recent']);assert.equal(opted.freeOnly,true);assert.equal(opted.fallbackModel,'gpt-4.1-mini');assert.ok(!JSON.stringify(opted).includes('secret-url'));assert.equal(normalizeAiPreferences({enabled:false}).enabled,false);
+});
+test('private access code and fixed destination only; no browser credentials or auto retry',async()=>{
+  let calls=0;const input={query:'Movie'};
+  await assert.rejects(requestAi(input,'bad',{fetchFn:async()=>{calls++;}}),/access code/);assert.equal(calls,0);
+  const token='test-token-123456789012345678901234567890';
+  const result=await requestAi(input,token,{fetchFn:async(url,opts)=>{calls++;assert.equal(url,AI_ENDPOINT);assert.equal(opts.credentials,'omit');assert.equal(opts.redirect,'error');assert.equal(opts.headers.Authorization,'Bearer '+token);assert.equal(JSON.parse(opts.body).query,'Movie');return Response.json({provider:'openrouter',message:'match',titles:[]})}});
+  assert.equal(result.provider,'openrouter');assert.equal(calls,1);
+});
