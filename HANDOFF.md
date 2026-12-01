@@ -1,3 +1,15 @@
+# AI discovery publication checkpoint (2026-12-01)
+
+**Production source merged; GitHub Pages publication underway.** The previously tested candidate `375db30ccbdd9f3a4967cae9c7ecf75bc90e343f` passed [full release verification 46581497584](https://github.com/to-shreds/torbox-web-player/actions/runs/46581497584): 771 Node tests passed, 6 optional skipped; 194 browser tests passed (4 Trakt, 14 party, 20 audio, 156 core), zero failures. The three AI browser regressions passed. [PR #33](https://github.com/to-shreds/torbox-web-player/pull/33) merged to main as `4a6d2b01174302ea20045f844c6df14aabf4f882`, tree `dcb48d8a1a2c2a4c71f18c4316bffaf07f5633ef`; comparison with tested candidate found only the previously committed HANDOFF documentation change. Main runtime is therefore the verified candidate. Rollback branch `archive/web-before-ai-discovery-2026-12-01` preserves prior main.
+
+Production [Pages workflow 46584673536](https://github.com/to-shreds/torbox-web-player/actions/runs/46584673536) automatically triggered for the merged commit. Last observed Node, Trakt and party checks passed, audio running; core and deploy pending. Do not claim live Pages until the deploy job succeeds. Direct public HTTP retrieval was unavailable from this environment. Root and /key/ are assembled from the same public tree by the deployment workflow.
+
+Render mirror advanced non-destructively to `10d66a528e2fd3d252182b744868bfde7bc525d9`, same tree as merged main; [mirror CI 46584784595](https://github.com/to-shreds/torbox-web-player/actions/runs/46584784595) passed. Rollback branch `archive/backend-before-ai-discovery-2026-12-01` preserves `78c10eaa681cb1e19a1f0beb642091c0815b9a6a`. Render auto-deploy is enabled, but list_deploys and events have not yet shown a new deployment; current live backend is the previous episode-date release. Existing catalog API needed by Pages AI is unchanged; new server-side static route supports the Render-hosted mirror. No manual redundant deployment triggered, no plan changes.
+
+AI Vercel deployment and provider tests remain as recorded below. User reports creating shared environment variables for future projects. Existing Stremio production variables remain configured; do not read values or replace them unnecessarily. Project-specific environment metadata did not show an OpenRouter key for Pongbot in this check; shared linkage should be verified before using shared credentials. No Pongbot changes in this turn. PRs #31/#32 for recovery/external player remain separate and unmerged. Next: confirm the exact Pages workflow's deploy step, Render mirror deploy status and live browser AI request with the existing private access code (no credentials committed).
+
+---
+
 # AI discovery implementation and deployment checkpoint (2026-12-01)
 
 **IN PROGRESS: Vercel backend live and verified; website candidate implemented, not published.** Supersedes the AI planning/configuration entries below. User confirmed both keys configured and purchased $10 in OpenRouter credits. Both provider secrets were confirmed by metadata and live tests, without reading their values.
