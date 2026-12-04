@@ -127,7 +127,7 @@ test('served HTML CSP permits the exact rating providers and AI endpoint while s
   assert.deepEqual(new Set(directives['connect-src']), new Set([
     "'self'", 'https://torbox-web-player-key.onrender.com', 'https://api-player.redbull.com',
     'https://sports-desk-links.onrender.com', 'https://api.trakt.tv',
-    'https://www.omdbapi.com', 'https://query.wikidata.org', 'https://stremio-web-ai.vercel.app', 'https://api.introdb.app'
+    'https://www.omdbapi.com', 'https://query.wikidata.org', 'https://stremio-web-ai.vercel.app'
   ]));
   assert.deepEqual(directives['script-src'], ["'self'"]);
   assert.deepEqual(directives['style-src'], ["'self'"]);

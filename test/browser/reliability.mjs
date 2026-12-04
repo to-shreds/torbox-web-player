@@ -38,7 +38,7 @@ async function pageFor(t,{saved=false,mediaMode='play',speedTimeouts=false,signe
   if(saved){
     // Seed through the real history API once the origin is available, then reload.
     await page.goto(fixture.origin);await page.waitForSelector('#workspace:not([hidden])');
-    await page.evaluate(async()=>{const {recordRecent}=await import('./history.js?v=release-1.2.25-episode-skip.1');recordRecent({current:{type:'series',id:'tt1234567',season:1,episode:1},title:'Fixture Show',episodeName:'One'},40,120);});
+    await page.evaluate(async()=>{const {recordRecent}=await import('./history.js?v=release-1.2.25-episode-skip.2');recordRecent({current:{type:'series',id:'tt1234567',season:1,episode:1},title:'Fixture Show',episodeName:'One'},40,120);});
   }
   return{page,context,token,errors};
 }
@@ -323,11 +323,11 @@ test('auto-next reuses the current decoded-audio season pack after verifying the
 test('episode recap button uses real settings, exact episode lookup and safe seeking',async t=>{
   const {page,context}=await pageFor(t);let requests=0;
   await page.addInitScript(()=>localStorage.setItem('torbox-settings-v1',JSON.stringify({skipRecap:'button',skipIntro:'off'})));
-  await context.route('https://api.introdb.app/segments?**',async route=>{
+  await context.route('https://stremio-web-ai.vercel.app/api/episode-segments?**',async route=>{
     requests++;
     const params=new URL(route.request().url()).searchParams;
     assert.equal(params.get('imdb_id'),'tt1234567');assert.equal(params.get('season'),'1');assert.equal(params.get('episode'),'1');
-    return route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':'*'},body:JSON.stringify({imdb_id:'tt1234567',season:1,episode:1,media_type:'tv',is_movie:false,recap:{start_sec:0,end_sec:12,confidence:.96,submission_count:3},intro:{start_sec:20,end_sec:32,confidence:.96,submission_count:3}})});
+    return route.fulfill({status:200,contentType:'application/json',headers:{'Access-Control-Allow-Origin':new URL(fixture.origin).origin,'Vary':'Origin'},body:JSON.stringify({imdb_id:'tt1234567',season:1,episode:1,media_type:'tv',is_movie:false,recap:{start_sec:0,end_sec:12,confidence:.96,submission_count:3},intro:{start_sec:20,end_sec:32,confidence:.96,submission_count:3}})});
   });
   await home(page);await playEpisode(page);await page.waitForSelector('#skip-episode-segment:not([hidden])');
   assert.equal(await page.locator('#skip-episode-segment').textContent(),'Skip recap');assert.equal(requests,1);
@@ -339,6 +339,6 @@ test('episode recap button uses real settings, exact episode lookup and safe see
 });
 test('default settings never query IntroDB for an episode',async t=>{
   const {page,context}=await pageFor(t);let requests=0;
-  await context.route('https://api.introdb.app/**',route=>{requests++;return route.abort();});
+  await context.route('https://stremio-web-ai.vercel.app/api/episode-segments?**',route=>{requests++;return route.abort();});
   await home(page);await playEpisode(page);assert.equal(requests,0);assert.ok(await page.locator('#skip-episode-segment').isHidden());
 });
