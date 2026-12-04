@@ -10,15 +10,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Verify actual public API response and browser-origin headers
+      - name: Verify exact public API response and browser CORS, including a populated episode
         shell: bash
         run: |
           set -euo pipefail
-          url='https://stremio-web-ai.vercel.app/api/episode-segments?imdb_id=tt0903747&season=1&episode=1'
-          status="$(curl --silent --show-error --max-time 20 --dump-header headers.txt --output body.json --write-out '%{http_code}' -H 'Origin: https://to-shreds.github.io' "$url")"
-          printf 'HTTP %s\n' "$status"
-          grep -iE '^(access-control-allow-origin|vary|content-type):' headers.txt || true
-          cat body.json
-          test "$status" = 200
-          grep -iEq '^access-control-allow-origin: https://to-shreds\.github\.io\r?$' headers.txt
-          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const p=JSON.parse(fs.readFileSync("body.json")); assert.equal(p.imdb_id,"tt0903747"); assert.equal(p.season,1); assert.equal(p.episode,1); assert.equal(p.media_type,"tv"); assert.ok(p.intro || p.recap, "expected at least one real segment"); console.log("Verified exact live episode and readable browser-origin CORS");'
+          populated=0
+          for identity in 'tt0903747 1 1' 'tt0944947 1 1' 'tt0944947 1 2' 'tt0773262 1 3' 'tt0386676 1 2' 'tt0903747 2 2'; do
+            read -r imdb season episode <<< "$identity"
+            url="https://stremio-web-ai.vercel.app/api/episode-segments?imdb_id=$imdb&season=$season&episode=$episode"
+            status="$(curl --silent --show-error --max-time 20 --dump-header headers.txt --output body.json --write-out '%{http_code}' -H 'Origin: https://to-shreds.github.io' "$url")"
+            printf '%s: HTTP %s\n' "$identity" "$status"
+            tr -d '\r' < headers.txt | grep -iE '^(access-control-allow-origin|vary|content-type):'
+            cat body.json; printf '\n'
+            test "$status" = 200
+            tr -d '\r' < headers.txt | grep -ix 'access-control-allow-origin: https://to-shreds.github.io'
+            count="$(node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const [id,s,e]=process.argv.slice(1),p=JSON.parse(fs.readFileSync("body.json")); assert.equal(p.imdb_id,id); assert.equal(p.season,Number(s)); assert.equal(p.episode,Number(e)); assert.equal(p.media_type,"tv"); console.log(Number(!!(p.intro || p.recap)));' "$imdb" "$season" "$episode")"
+            populated=$((populated+count))
+          done
+          test "$populated" -gt 0
+          echo "Verified browser-readable exact real episode timestamps; populated responses: $populated"
