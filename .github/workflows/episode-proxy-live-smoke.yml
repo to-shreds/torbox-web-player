@@ -1,0 +1,24 @@
+name: Verify live episode timestamp proxy
+on:
+  push:
+    branches: ['verify/episode-proxy-*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify actual public API response and browser-origin headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://stremio-web-ai.vercel.app/api/episode-segments?imdb_id=tt0903747&season=1&episode=1'
+          status="$(curl --silent --show-error --max-time 20 --dump-header headers.txt --output body.json --write-out '%{http_code}' -H 'Origin: https://to-shreds.github.io' "$url")"
+          printf 'HTTP %s\n' "$status"
+          grep -iE '^(access-control-allow-origin|vary|content-type):' headers.txt || true
+          cat body.json
+          test "$status" = 200
+          grep -iEq '^access-control-allow-origin: https://to-shreds\.github\.io\r?$' headers.txt
+          node --input-type=module -e 'import fs from "node:fs"; import assert from "node:assert/strict"; const p=JSON.parse(fs.readFileSync("body.json")); assert.equal(p.imdb_id,"tt0903747"); assert.equal(p.season,1); assert.equal(p.episode,1); assert.equal(p.media_type,"tv"); assert.ok(p.intro || p.recap, "expected at least one real segment"); console.log("Verified exact live episode and readable browser-origin CORS");'
