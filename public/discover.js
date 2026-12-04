@@ -6,7 +6,7 @@ import { loadPublicSources, browserContainerHints, sourceHints, preparedSourceCo
 import { getSettings, updateSettings } from './settings.js?v=release-1.2.25-episode-skip.1';
 import { listRecent, formatResumeTime } from './history.js?v=release-1.2.25-episode-skip.1';
 import { listWatchlist, isWatchlisted, toggleWatchlist } from './watchlist.js?v=release-1.2.8-party.1';
-import { listSearchHistory, recordSearch, removeSearch } from './search-history.js?v=release-1.2.25-episode-skip.1';
+import { listSearchHistory, recordSearch, removeSearch } from './search-history.js?v=release-1.2.8-party.1';
 import { applySourceMemory, getTitleQuality, setTitleQuality, setSourceBad, setAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
 const $ = id => document.getElementById(id);
 const GB = 1024 ** 3;

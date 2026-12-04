@@ -79,7 +79,7 @@ test('a completed episode cannot overwrite new playback UI after its delayed wak
   const ended=app.slice(start,app.indexOf("listen('error',",start));
   const release=deferred(),updates=[];
   const context={healthyTimer:null};
-  const scope={active:context,context,clearTimeout,listen:(event,handler)=>{assert.equal(event,'ended');scope.onEnded=handler;},tickKidUsage(){},trakt:{stopped(){}},clearBuffer(){},hidePauseCard(){},saveProgress(){},markPlaybackCompleted(){},setPlaybackHealth(){},releaseWakeLock:()=>release.promise,queuedNext:()=>null,hideUpNextCard:()=>updates.push('hide'),text:()=>updates.push('text')};
+  const scope={active:context,context,clearTimeout,listen:(event,handler)=>{assert.equal(event,'ended');scope.onEnded=handler;},tickKidUsage(){},trakt:{stopped(){}},clearBuffer(){},hideEpisodeSkip(){},hidePauseCard(){},saveProgress(){},markPlaybackCompleted(){},setPlaybackHealth(){},releaseWakeLock:()=>release.promise,queuedNext:()=>null,hideUpNextCard:()=>updates.push('hide'),text:()=>updates.push('text')};
   vm.runInNewContext(ended,scope);
   const pending=scope.onEnded();scope.active={video:{paused:false}};release.resolve();await pending;
   assert.deepEqual(updates,[]);

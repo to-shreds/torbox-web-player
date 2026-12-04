@@ -10,7 +10,7 @@ import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, rec
 import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.25-episode-skip.1';
 import { TraktIntegration, mergeContinueWatching } from './trakt.js?v=release-1.2.16-details.1';
 import { rememberSourceSuccess, setAudioFeedback, setSourceBad, clearSourceMemory, noteAudioDecodeFailure, resetNegativeAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
-import { clearSearchHistory } from './search-history.js?v=release-1.2.25-episode-skip.1';
+import { clearSearchHistory } from './search-history.js?v=release-1.2.8-party.1';
 import { hasParentPin, setParentPin, verifyParentPin, getKidProfile, updateKidProfile, resetKidAllowance, grantKidExtension, canStartKidPlayback, consumeKidPlayback, formatKidUsage } from './parental-controls.js?v=release-1.2.8-party.1';
 const $ = id => document.getElementById(id);
 resetNegativeAudioFeedback();

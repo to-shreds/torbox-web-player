@@ -127,7 +127,7 @@ test('served HTML CSP permits the exact rating providers and AI endpoint while s
   assert.deepEqual(new Set(directives['connect-src']), new Set([
     "'self'", 'https://torbox-web-player-key.onrender.com', 'https://api-player.redbull.com',
     'https://sports-desk-links.onrender.com', 'https://api.trakt.tv',
-    'https://www.omdbapi.com', 'https://query.wikidata.org', 'https://stremio-web-ai.vercel.app'
+    'https://www.omdbapi.com', 'https://query.wikidata.org', 'https://stremio-web-ai.vercel.app', 'https://api.introdb.app'
   ]));
   assert.deepEqual(directives['script-src'], ["'self'"]);
   assert.deepEqual(directives['style-src'], ["'self'"]);
@@ -135,5 +135,5 @@ test('served HTML CSP permits the exact rating providers and AI endpoint while s
   assert.ok(!directives['frame-src'].some(origin => origin.includes('youtube')));
   const apiPolicy = (await call(similarPath)).headers.get('content-security-policy');
   assert.ok(apiPolicy.includes("connect-src 'self';"));
-  assert.ok(!apiPolicy.includes('omdbapi.com') && !apiPolicy.includes('wikidata.org') && !apiPolicy.includes('stremio-web-ai.vercel.app'));
+  assert.ok(!apiPolicy.includes('omdbapi.com') && !apiPolicy.includes('wikidata.org') && !apiPolicy.includes('stremio-web-ai.vercel.app') && !apiPolicy.includes('api.introdb.app'));
 });
