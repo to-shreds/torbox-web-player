@@ -5,6 +5,9 @@
   "functions": {
     "api/discover.js": {
       "maxDuration": 60
+    },
+    "api/episode-segments.js": {
+      "maxDuration": 10
     }
   }
 }

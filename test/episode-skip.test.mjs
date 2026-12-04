@@ -43,7 +43,7 @@ test('auto requires confidence, timely fresh playback and no previous skip or se
 });
 test('lookup sends only exact episode identity without credentials, caches exact results',async()=>{
   let calls=0;
-  const fetcher=async(url,options)=>{calls++;assert.equal(new URL(url).origin,'https://api.introdb.app');assert.deepEqual(Object.fromEntries(new URL(url).searchParams),{imdb_id:episode.id,season:'1',episode:'2'});assert.equal(options.credentials,'omit');assert.equal(options.referrerPolicy,'no-referrer');return {ok:true,json:async()=>payload};};
+  const fetcher=async(url,options)=>{calls++;assert.equal(new URL(url).origin,'https://stremio-web-ai.vercel.app');assert.equal(new URL(url).pathname,'/api/episode-segments');assert.deepEqual(Object.fromEntries(new URL(url).searchParams),{imdb_id:episode.id,season:'1',episode:'2'});assert.equal(options.credentials,'omit');assert.equal(options.referrerPolicy,'no-referrer');return {ok:true,json:async()=>payload};};
   assert.deepEqual(await fetchEpisodeSegments(episode,{fetcher}),segments);
   assert.deepEqual(await fetchEpisodeSegments(episode,{fetcher}),segments);assert.equal(calls,1);
 });

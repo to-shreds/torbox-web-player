@@ -110,9 +110,9 @@ export async function fetchEpisodeSegments(current,{signal,fetcher=globalThis.fe
   const cached=episodeSegmentCache.get(key);
   if(cached&&Date.now()-cached.at<30*60*1000)return cached.segments;
   try{
-    const url=new URL('https://api.introdb.app/segments');
+    const url=new URL('https://stremio-web-ai.vercel.app/api/episode-segments');
     url.search=new URLSearchParams({imdb_id:identity.id,season:String(identity.season),episode:String(identity.episode)}).toString();
-    const timeout=AbortSignal.timeout(3500);
+    const timeout=AbortSignal.timeout(5500);
     const result=await fetcher(url.href,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout});
     if(!result.ok||signal?.aborted)return [];
     const payload=await result.json();
