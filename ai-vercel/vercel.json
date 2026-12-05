@@ -8,6 +8,9 @@
     },
     "api/episode-segments.js": {
       "maxDuration": 10
+    },
+    "api/openrouter.js": {
+      "maxDuration": 24
     }
   }
 }
