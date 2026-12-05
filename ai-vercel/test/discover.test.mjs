@@ -84,3 +84,34 @@ test('HTTP handler reports account-wide rate limit rather than generic unavailab
   const h=createHandler({env,logger:()=>{},fetchFn:async()=>Response.json({error:{code:429,metadata:{limit_source:'openrouter_free_tier_per_day'}}},{status:429})});
   const res=mockRes();await h(publicReq('free quota'),res);assert.equal(res.statusCode,429);assert.equal(res.data.error,'AI_RATE_LIMITED');assert.equal(res.data.diagnostic.reason,'ACCOUNT_RATE_LIMIT');assert.equal(res.headers['Retry-After'],'60');
 });
+
+test('a forged anonymous routing opt-in stays free and a private policy can use OpenAI', async () => {
+ const access='fixture-authorization-token-0123456789';
+ const env={AI_ACCESS_TOKEN:access,OPENROUTER_API_KEY:'free',ONEMIN_API_KEY:'1min',ROUTING_SERVICE_TOKEN:'routing-fixture'};
+ const reply={message:'Matches',titles:[{title:'Groundhog Day',year:1993,type:'movie',reason:'A time loop',imdbId:'tt0107048'}]};
+ const events=[];
+ const handler=createHandler({env,logger:()=>{},fetchFn:async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url.endsWith('/api/routing')){
+   events.push(body.action);
+   if(body.action==='policy')return Response.json({revision:5,order:['openrouter','openai','1min']});
+   if(body.action==='openai')return Response.json({text:JSON.stringify(reply),model:'gpt-6-luna'});
+   return Response.json({ok:true});
+  }
+  events.push('free');
+  return Response.json({error:{code:429,metadata:{limit_source:'openrouter_free_tier_daily'}}},{status:429});
+ }});
+ const invoke=async(token)=>{
+  const res={setHeader(){},status(n){this.code=n;return this},json(body){this.data=body;return this}};
+  await handler({method:'POST',headers:{origin:'https://to-shreds.github.io','content-type':'application/json',
+    ...(token?{authorization:'Bearer '+token}:{})},body:{query:'time loop movie',routingVersion:1,freeOnly:false}},res);
+  return res;
+ };
+ assert.equal((await invoke(null)).code,429);
+ assert.deepEqual(events,['free']);
+ events.length=0;
+ const privateResult=await invoke(access);
+ assert.equal(privateResult.code,200);
+ assert.equal(privateResult.data.provider,'openai');
+ assert.deepEqual(events,['policy','free','openai','report']);
+});

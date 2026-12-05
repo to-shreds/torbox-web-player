@@ -1,10 +1,10 @@
-import { createAiDiscovery } from './ai-discovery.js?v=release-1.2.25-episode-skip.2';
+import { createAiDiscovery } from './ai-discovery.js?v=release-1.2.26-ai-routing.1';
 import { getKidProfile } from './parental-controls.js?v=release-1.2.8-party.1';
-import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCounter } from './playback-lifecycle.js?v=release-1.2.25-episode-skip.2';
+import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCounter } from './playback-lifecycle.js?v=release-1.2.26-ai-routing.1';
 import { createTrailerLink, addPosterRating, mountTitleExtras, refreshPosterRatings } from './title-details.js?v=release-1.2.16-details.1';
 import { loadPublicSources, browserContainerHints, sourceHints, preparedSourceCompatibility } from './source-client.js?v=release-1.2.8-party.1';
-import { getSettings, updateSettings } from './settings.js?v=release-1.2.25-episode-skip.2';
-import { listRecent, formatResumeTime } from './history.js?v=release-1.2.25-episode-skip.2';
+import { getSettings, updateSettings } from './settings.js?v=release-1.2.26-ai-routing.1';
+import { listRecent, formatResumeTime } from './history.js?v=release-1.2.26-ai-routing.1';
 import { listWatchlist, isWatchlisted, toggleWatchlist } from './watchlist.js?v=release-1.2.8-party.1';
 import { listSearchHistory, recordSearch, removeSearch } from './search-history.js?v=release-1.2.8-party.1';
 import { applySourceMemory, getTitleQuality, setTitleQuality, setSourceBad, setAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';

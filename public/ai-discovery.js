@@ -51,14 +51,14 @@ export function buildAiInput(query,prefs,context=[],recent=[],watchlist=[]){
   const unique=values=>[...new Set(values.filter(Boolean))].slice(0,20);
   return {query:clean(query,1000),count:p.count,freeOnly:p.freeOnly,fallbackModel:p.fallbackModel,context:context.slice(-2).map(row=>({query:clean(row.query,300),titles:(row.titles||[]).slice(0,12).map(v=>clean(v,130))})),preferences:unique([...(p.includeWatchlist?watch.map(r=>'Saved: '+titleLabel(r)):[]),...(p.includeHistory?history.map(r=>'Recently watched: '+titleLabel(r)):[])]),exclude:p.excludeWatched?unique(history.filter(r=>r.completed).map(titleLabel)):[]};
 }
-const ERRORS={AI_ACCESS_REQUIRED:'The AI access code was not accepted. Enter it again.',AI_RATE_LIMITED:'Too many AI requests. Wait a moment and try again.',FREE_UNAVAILABLE:'Free models are temporarily unavailable. Try again later, or enable the optional 1min.AI fallback.',FREE_COST_GUARD:'A non-free OpenRouter response was rejected. Try again later.',AI_UNAVAILABLE:'Both AI providers are temporarily unavailable. Normal search still works.',INVALID_REQUEST:'Enter a movie or TV question.'};
+const ERRORS={AI_PAUSED:'Private AI requests are paused in the routing dashboard.',AI_ACCESS_REQUIRED:'The AI access code was not accepted. Enter it again.',AI_RATE_LIMITED:'Too many AI requests. Wait a moment and try again.',FREE_UNAVAILABLE:'Free models are temporarily unavailable. Try again later, or enable the optional 1min.AI fallback.',FREE_COST_GUARD:'A non-free OpenRouter response was rejected. Try again later.',AI_UNAVAILABLE:'Both AI providers are temporarily unavailable. Normal search still works.',INVALID_REQUEST:'Enter a movie or TV question.'};
 export async function requestAi(input,token,{signal,fetchFn=fetch}={}){
   if(token&&!tokenValid(token))throw Object.assign(new Error('Enter a valid fallback access code, or leave it blank.'),{code:'AI_ACCESS_REQUIRED'});
   const paid=!!token&&input.freeOnly!==true;
-  const response=await fetchFn(AI_ENDPOINT,{method:'POST',mode:'cors',credentials:'omit',redirect:'error',cache:'no-store',headers:{...(paid?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},body:JSON.stringify({...input,freeOnly:!paid}),signal});
+  const response=await fetchFn(AI_ENDPOINT,{method:'POST',mode:'cors',credentials:'omit',redirect:'error',cache:'no-store',headers:{...(paid?{Authorization:'Bearer '+token}:{}),'Content-Type':'application/json'},body:JSON.stringify({...input,freeOnly:!paid,routingVersion:1}),signal});
   let data;try{data=await response.json()}catch{throw new Error('AI service is temporarily unavailable. Normal search still works.')}
   if(!response.ok){const code=typeof data?.error==='string'?data.error:'';throw Object.assign(new Error(ERRORS[code]||'AI service is temporarily unavailable. Normal search still works.'),{code})}
-  if(!['openrouter','1min'].includes(data?.provider)||typeof data?.message!=='string'||!Array.isArray(data?.titles))throw new Error('AI returned an unreadable response. Try again.');
+  if(!['openrouter','1min','openai'].includes(data?.provider)||typeof data?.message!=='string'||!Array.isArray(data?.titles))throw new Error('AI returned an unreadable response. Try again.');
   return data;
 }
 export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,history,watchlist}){
@@ -126,9 +126,9 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
         const card=posterCard(row.meta,()=>{if(!available())return;dialog.close();openTitle(row.meta)},false);
         const reason=document.createElement('p');reason.className='ai-reason';reason.textContent=row.reason;article.append(card,reason);$('ai-grid').append(article);
       }
-      const provider=result.provider==='openrouter'?'OpenRouter Free':'1min.AI fallback',model=clean(result.model,120);
+      const provider=result.provider==='openrouter'?'OpenRouter Free':result.provider==='openai'?'OpenAI fallback':'1min.AI fallback',model=clean(result.model,120);
       const tokens=Number.isSafeInteger(result.usage?.total_tokens)?result.usage.total_tokens:null;
-      $('ai-usage').textContent=[result.cached?'Cached result':provider,model,result.cached?'No new AI call':result.provider==='openrouter'?'$0 model cost':tokens!==null?tokens.toLocaleString()+' tokens · credits not reported':'Credits not reported'].filter(Boolean).join(' · ');
+      $('ai-usage').textContent=[result.cached?'Cached result':provider,model,result.cached?'No new AI call':result.provider==='openrouter'?'$0 model cost':result.provider==='openai'?(tokens!==null?tokens.toLocaleString()+' tokens · OpenAI API':'OpenAI API'):tokens!==null?tokens.toLocaleString()+' tokens · credits not reported':'Credits not reported'].filter(Boolean).join(' · ');
       context=[...context,{query,titles:verified.map(row=>titleLabel(row.meta))}].slice(-2);
       $('ai-query').value='';$('ai-query').placeholder='Refine these suggestions, or ask something new…';
       status(verified.length?verified.length+' verified title'+(verified.length===1?'':'s')+(omitted?' · '+omitted+' unverified suggestion'+(omitted===1?'':'s')+' omitted':''):result.titles.length?'No suggestions could be matched to the catalog. Try adding a year, actor or other detail.':'Try answering the AI’s question or adding a detail.');

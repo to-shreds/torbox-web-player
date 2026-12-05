@@ -38,7 +38,7 @@ async function pageFor(t,{saved=false,mediaMode='play',speedTimeouts=false,signe
   if(saved){
     // Seed through the real history API once the origin is available, then reload.
     await page.goto(fixture.origin);await page.waitForSelector('#workspace:not([hidden])');
-    await page.evaluate(async()=>{const {recordRecent}=await import('./history.js?v=release-1.2.25-episode-skip.2');recordRecent({current:{type:'series',id:'tt1234567',season:1,episode:1},title:'Fixture Show',episodeName:'One'},40,120);});
+    await page.evaluate(async()=>{const {recordRecent}=await import('./history.js?v=release-1.2.26-ai-routing.1');recordRecent({current:{type:'series',id:'tt1234567',season:1,episode:1},title:'Fixture Show',episodeName:'One'},40,120);});
   }
   return{page,context,token,errors};
 }

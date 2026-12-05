@@ -1,4 +1,4 @@
-const BUILD='release-1.2.25-episode-skip.2';
+const BUILD='release-1.2.26-ai-routing.1';
 const STATIC_BUILD='release-1.2.8-party.1';
 const startedAt=Date.now();
 let startupTimer=null;

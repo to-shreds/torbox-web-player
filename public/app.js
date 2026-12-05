@@ -1,13 +1,13 @@
 import {createWatchParty} from './watch-party.js?v=release-1.2.8-party.1';
-import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.25-episode-skip.2';
+import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.26-ai-routing.1';
 import { getRatingsKey, setRatingsKey } from './title-ratings.js?v=release-1.2.16-details.1';
 import { diagnosePlaybackFailure } from './playback-errors.js?v=release-1.2.8-party.1';
-import { PlaybackAudioCheck, fetchEpisodeSegments, pickEpisodeSegment, episodeSegmentIdentity } from './playback-lifecycle.js?v=release-1.2.25-episode-skip.2';
+import { PlaybackAudioCheck, fetchEpisodeSegments, pickEpisodeSegment, episodeSegmentIdentity } from './playback-lifecycle.js?v=release-1.2.26-ai-routing.1';
 import { apiUrl, mediaUrl, apiMode, getSessionToken, setSessionToken, clearSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
 import { rememberApiKey, loadRememberedApiKey, forgetApiKey } from './vault.js?v=release-1.2.8-party.1';
 import { createEncryptedTransfer, decryptEncryptedTransfer, applyTransferredState, transferLookup, transferCodeFromHash, buildTransferLink } from './device-transfer.js?v=release-1.2.8-party.1';
-import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.25-episode-skip.2';
-import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.25-episode-skip.2';
+import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.26-ai-routing.1';
+import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.26-ai-routing.1';
 import { TraktIntegration, mergeContinueWatching } from './trakt.js?v=release-1.2.16-details.1';
 import { rememberSourceSuccess, setAudioFeedback, setSourceBad, clearSourceMemory, noteAudioDecodeFailure, resetNegativeAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
 import { clearSearchHistory } from './search-history.js?v=release-1.2.8-party.1';

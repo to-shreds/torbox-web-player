@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { routingCall } from './routing-client.mjs';
 
 export const OPENROUTER = 'https://openrouter.ai/api/v1/chat/completions';
 export const ONEMIN = 'https://api.1min.ai/openai/v1/chat/completions';
@@ -94,6 +95,7 @@ export async function callProvider(provider,input,{env=process.env,fetchFn=fetch
   const fail=(reason,extra={})=>{throw new ProviderFailure(reason,{status,model:actualModel,...extra})};
   if(!response.ok||data?.error){
     const error=data?.error,code=Number(error?.code)||status;
+    if(/content_filter|content_policy|refusal/i.test(String(error?.code??'')))fail('REFUSED');
     const source=error?.metadata?.limit_source;
     if(code===429)fail(accountLimited(source)?'ACCOUNT_RATE_LIMIT':'UPSTREAM_RATE_LIMIT',{accountLimit:accountLimited(source)});
     if(code===402)fail('CREDIT_OR_KEY_LIMIT',{accountLimit:true});
@@ -121,36 +123,58 @@ const diagnostic=(error)=>({reason:failureReason(error),...(error?.status?{upstr
 function discoveryError(code,error){const e=new Error(code);e.diagnostic=diagnostic(error);return e;}
 const noFreeRetry=new Set(['NOT_CONFIGURED','ACCOUNT_RATE_LIMIT','CREDIT_OR_KEY_LIMIT','PROVIDER_AUTH','REFUSED','NONZERO_COST']);
 export async function discover(raw,options={}){
-  const input=normalizeInput(raw),{logger=()=>{},...providerOptions}=options;
+  const input=normalizeInput(raw),{logger=()=>{},order=['openrouter','1min'],rpc=null,...providerOptions}=options;
+  const attempts=[];
   const run=async(provider,mode,extra)=>{
     const started=Date.now();
     try{
-      const result=await callProvider(provider,input,{...providerOptions,...extra});
+      let result;
+      if(provider==='openai'){
+        let direct;
+        try{
+          direct=await rpc('openai',{input:{messages:messages(input),maxTokens:Math.min(2600,600+input.count*145),effort:'none',
+            format:{type:'json_schema',name:'title_recommendations',schema}}},25000);
+        }catch(error){throw new ProviderFailure(error.message==='refused'?'REFUSED':String(error.message).slice(0,55));}
+        result={...parseSuggestions(direct.text,input.count),provider,model:direct.model,usage:direct.usage};
+      }else result=await callProvider(provider,input,{...providerOptions,...extra});
+      attempts.push({provider,model:result.model,outcome:'success'});
       logger({event:'ai_provider_attempt',provider,mode,outcome:'success',model:result.model,elapsedMs:Date.now()-started});
       return result;
     }catch(error){
+      attempts.push({provider,model:error?.model,outcome:failureReason(error)});
       logger({event:'ai_provider_attempt',provider,mode,outcome:'failure',...diagnostic(error),elapsedMs:Date.now()-started});
       throw error;
     }
   };
-  // Bound total outbound time below the function's 60s and browser's 65s limits.
-  const budgets=input.freeOnly?[25000,26000,0]:[20000,15000,22000];
-  let freeFailure;
-  try{return await run('openrouter','router',{timeoutMs:budgets[0]})}
-  catch(e){freeFailure=e;}
-  if(!noFreeRetry.has(failureReason(freeFailure))){
-    try{return await run('openrouter','free_backup',{alternate:true,excludeModel:freeFailure.model,timeoutMs:budgets[1]})}
-    catch(e){freeFailure=e;}
+  // Anonymous requests never enter the private routing or reporting path.
+  const chosen=input.freeOnly?['openrouter']:order;
+  if(!chosen.length)throw discoveryError('AI_PAUSED',new ProviderFailure('AI_PAUSED'));
+  const budgets=input.freeOnly?[25000,26000,0]:chosen.includes('openai')?[11000,6000,11000]:rpc?[19000,13000,20000]:[20000,15000,22000];
+  let latest;
+  try{
+    for(const provider of chosen){
+      try{
+        const result=await run(provider,provider==='openrouter'?'router':'paid_fallback',{timeoutMs:provider==='openrouter'?budgets[0]:budgets[2]});
+        return provider==='openrouter'?result:{...result,fallback:true};
+      }catch(error){latest=error;}
+      if(provider==='openrouter'&&!noFreeRetry.has(failureReason(latest))){
+        try{return await run('openrouter','free_backup',{alternate:true,excludeModel:latest.model,timeoutMs:budgets[1]});}
+        catch(error){latest=error;}
+      }
+      const reason=failureReason(latest);
+      if(reason==='NONZERO_COST')throw discoveryError('FREE_COST_GUARD',latest);
+      if(reason==='REFUSED')throw discoveryError('AI_REFUSED',latest);
+    }
+    if(input.freeOnly||chosen.length===1&&chosen[0]==='openrouter'){
+      throw discoveryError(failureReason(latest)==='ACCOUNT_RATE_LIMIT'?'AI_RATE_LIMITED':'FREE_UNAVAILABLE',latest);
+    }
+    throw discoveryError('AI_UNAVAILABLE',latest);
+  }finally{
+    if(rpc&&attempts.length)await rpc('report',{attempts},1300).catch(()=>{});
   }
-  const reason=failureReason(freeFailure);
-  if(reason==='NONZERO_COST')throw discoveryError('FREE_COST_GUARD',freeFailure);
-  if(reason==='REFUSED')throw discoveryError('AI_REFUSED',freeFailure);
-  if(input.freeOnly)throw discoveryError(reason==='ACCOUNT_RATE_LIMIT'?'AI_RATE_LIMITED':'FREE_UNAVAILABLE',freeFailure);
-  try{return {...await run('1min','paid_fallback',{timeoutMs:budgets[2]}),fallback:true}}
-  catch(e){throw discoveryError('AI_UNAVAILABLE',e)}
 }
 function sendFailure(res,error){
-  const code=['FREE_UNAVAILABLE','FREE_COST_GUARD','AI_RATE_LIMITED','AI_REFUSED'].includes(error?.message)?error.message:'AI_UNAVAILABLE';
+  const code=['FREE_UNAVAILABLE','FREE_COST_GUARD','AI_RATE_LIMITED','AI_REFUSED','AI_PAUSED'].includes(error?.message)?error.message:'AI_UNAVAILABLE';
   if(code==='AI_RATE_LIMITED')res.setHeader('Retry-After','60');
   return res.status(code==='AI_RATE_LIMITED'?429:code==='AI_REFUSED'?422:503).json({error:code,...(error?.diagnostic?{diagnostic:error.diagnostic}:{})});
 }
@@ -171,19 +195,27 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     if(!paidAccess&&!ALLOWED_ORIGINS.has(origin))return res.status(403).json({error:'ORIGIN_DENIED'});
     if(!String(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))return res.status(415).json({error:'JSON_REQUIRED'});
     if(Number(req.headers['content-length']||0)>18000)return res.status(413).json({error:'REQUEST_TOO_LARGE'});
-    let input;
-    try{const raw=typeof req.body==='string'?JSON.parse(req.body):req.body;if(JSON.stringify(raw??null).length>18000)throw new Error('INVALID_REQUEST');input=normalizeInput(raw);}
+    let input,aware;
+    try{const raw=typeof req.body==='string'?JSON.parse(req.body):req.body;if(JSON.stringify(raw??null).length>18000)throw new Error('INVALID_REQUEST');input=normalizeInput(raw);aware=raw.routingVersion===1;}
     catch{return res.status(400).json({error:'INVALID_REQUEST'});}
     // Enforce the paid boundary before cache lookup/coalescing. An anonymous
     // request cannot join a credit-bearing request, even with freeOnly:false.
     if(!paidAccess)input.freeOnly=true;
-    const cacheKey=keyFor(JSON.stringify(input)).toString('hex'),at=now(),old=cache.get(cacheKey);
+    let route={order:['openrouter','1min'],revision:0},rpc=null;
+    if(!input.freeOnly&&env.ROUTING_SERVICE_TOKEN){
+      rpc=(action,payload={},timeout)=>routingCall(env.ROUTING_SERVICE_TOKEN,action,'torbox',payload,timeout,fetchFn);
+      try{route=await rpc('policy');if(!Array.isArray(route.order))throw Error();}
+      catch{return res.status(503).json({error:'AI_UNAVAILABLE'});}
+      // The older Render mirror only recognizes OpenRouter and 1min provider labels.
+      if(!aware)route.order=route.order.filter(provider=>provider!=='openai');
+    }
+    const cacheKey=keyFor(JSON.stringify({input,revision:route.revision,order:route.order})).toString('hex'),at=now(),old=cache.get(cacheKey);
     if(old&&old.until>at)return res.status(200).json({...old.value,cached:true,usage:{},cachedFrom:old.value.provider});
     if(inflight.has(cacheKey)){try{return res.status(200).json({...await inflight.get(cacheKey),cached:true,usage:{}})}catch(error){return sendFailure(res,error)}}
     while(requests.length&&requests[0]<at-60000)requests.shift();
     if(requests.length>=12||inflight.size>=3){res.setHeader('Retry-After','15');return res.status(429).json({error:'AI_RATE_LIMITED'});}
     requests.push(at);
-    const task=discover(input,{env,fetchFn,logger});inflight.set(cacheKey,task);
+    const task=discover(input,{env,fetchFn,logger,order:route.order,rpc});inflight.set(cacheKey,task);
     try{const result=await task;if(cache.size>=100)cache.delete(cache.keys().next().value);cache.set(cacheKey,{value:result,until:now()+600000});return res.status(200).json(result);}
     catch(error){return sendFailure(res,error);}
     finally{inflight.delete(cacheKey);}
