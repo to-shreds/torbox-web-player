@@ -99,6 +99,7 @@ public final class GitHubClient {
         public final String releaseUrl;
         public final String releaseSha256;
         public final String releaseTitle;
+        public String published = "";
 
         public ApkEntry(String name, String path, String sha, long size) {
             this(name, path, sha, size, false, 0, "", "", "");
@@ -244,8 +245,10 @@ public final class GitHubClient {
             if (!seenIds.add(id)) continue;
             String sha256 = checksum.substring(7).toLowerCase(Locale.US);
             String storageId = releaseStorageId(config, id, sha256);
-            output.add(new ApkEntry(name, "releases/assets/" + id, storageId, size, true, id,
-                    address, sha256, title));
+            ApkEntry releaseEntry = new ApkEntry(name, "releases/assets/" + id, storageId, size, true, id,
+                    address, sha256, title);
+            releaseEntry.published = asset.optString("created_at", "");
+            output.add(releaseEntry);
         }
         return skippedUnverified;
     }
@@ -361,6 +364,38 @@ public final class GitHubClient {
         return new Listing(entries, null);
     }
 
+    public JSONObject readCatalog(RepoConfig config, String token, Cancellation cancellation) throws IOException, JSONException {
+        String path = config.folder.isEmpty() ? "apk-shelf-catalog.json" : config.folder + "/apk-shelf-catalog.json";
+        String url = config.apiBase() + "/contents/" + RepoConfig.encodePath(path)
+                + (config.ref.isEmpty() ? "" : "?ref=" + RepoConfig.encodeSegment(config.ref));
+        JSONObject catalog = new JSONObject(getText(url, validToken(token), cancellation, RAW_ACCEPT));
+        if (catalog.optInt("schema") != 1) throw new IOException("Unrecognized catalog version.");
+        return catalog.getJSONObject("entries");
+    }
+
+    public String publicationDate(RepoConfig config, String token, ApkEntry item, Cancellation cancellation) throws IOException, JSONException {
+        if (item.release) return item.published;
+        String url = config.apiBase() + "/commits?per_page=1&path=" + RepoConfig.encodeSegment(item.path)
+                + (config.ref.isEmpty() ? "" : "&sha=" + RepoConfig.encodeSegment(config.ref));
+        JSONArray commits = new JSONArray(getJson(url, validToken(token), cancellation));
+        return commits.length() == 0 ? "" : commits.getJSONObject(0).getJSONObject("commit").getJSONObject("committer").optString("date", "");
+    }
+
+    static boolean archivePath(RepoConfig config, String path, String name) {
+        if (!config.repository().equalsIgnoreCase("to-shreds/apks") || !config.folder.isEmpty()
+                || !(config.ref.isEmpty() || "main".equals(config.ref)) || !isApkName(name)
+                || path == null || !path.startsWith("archive/") || !path.endsWith("/" + name)
+                || path.indexOf('\\') >= 0 || RepoConfig.hasControl(path)) return false;
+        for (String segment : path.split("/", -1)) if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) return false;
+        return true;
+    }
+
+    public ApkEntry archiveEntry(RepoConfig config, JSONObject item) throws IOException {
+        String path = item.optString("path"), name = item.optString("name");
+        if (!archivePath(config, path, name)) throw new IOException("Invalid archive path.");
+        return entry(name, path, item.optString("blob"), item.optLong("size", -1));
+    }
+
     private static String folderPath(RepoConfig config, String name) {
         return config.folder.isEmpty() ? name : config.folder + "/" + name;
     }
@@ -402,7 +437,8 @@ public final class GitHubClient {
             apk = selected;
             maxBytes = MAX_RELEASE_APK_BYTES;
         } else {
-            if (!folderPath(config, selected.name).equals(selected.path)) {
+            if (!folderPath(config, selected.name).equals(selected.path)
+                    && !archivePath(config, selected.path, selected.name)) {
                 throw new IOException("Choose an APK from the current folder.");
             }
             apk = entry(selected.name, selected.path, selected.sha, selected.size);
@@ -485,9 +521,13 @@ public final class GitHubClient {
     }
 
     private String getJson(String address, String token, Cancellation cancellation) throws IOException {
+        return getText(address, token, cancellation, JSON_ACCEPT);
+    }
+
+    private String getText(String address, String token, Cancellation cancellation, String accept) throws IOException {
         HttpURLConnection connection = null;
         try {
-            connection = open(address, token, JSON_ACCEPT, cancellation);
+            connection = open(address, token, accept, cancellation);
             try (InputStream in = connection.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[16 * 1024];
                 int count;
