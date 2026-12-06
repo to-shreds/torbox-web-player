@@ -1,4 +1,4 @@
-import {localClarification,factIntent,lookupFacts,catalogFact,localFactAnswer,catalogRecommendations,renderAiText} from './ai-catalog.js?v=release-1.2.29-grounded-discovery.1';
+import {localClarification,localCatalogPlan,factIntent,lookupFacts,catalogFact,localFactAnswer,catalogRecommendations,renderAiText} from './ai-catalog.js?v=release-1.2.29-grounded-discovery.1';
 export const AI_ENDPOINT='https://stremio-web-ai.vercel.app/api/discover';
 const KEY='torbox-ai-preferences-v1',ACCESS_KEY='torbox-ai-access-v1';
 const DEFAULTS=Object.freeze({enabled:true,count:8,includeHistory:false,includeWatchlist:false,excludeWatched:false});
@@ -156,6 +156,7 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
         if(intent.kind!=='subjective'||grounding.state!=='found')result=localFactAnswer(intent,grounding);
         else input.facts=[catalogFact(grounding.meta)];
       }
+      if(!result&&!intent)result=localCatalogPlan(query,context);
       if(!result){
         phase='Searching with AI';status(phase+'…');
         const priorQuestions=context.filter(t=>t.kind==='clarify').length;
