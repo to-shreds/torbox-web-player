@@ -4,7 +4,7 @@ A small native Android / Fire TV utility: put ordinary APK files in a GitHub fol
 
 ## Using the app
 
-1. Install **[APK Shelf 1.0.4](https://raw.githubusercontent.com/to-shreds/apks/main/APK-Shelf-1.0.4.apk)** on Fire TV. It installs over versions 1.0.0 through 1.0.3 using the same signing certificate.
+1. Install **[APK Shelf 1.1.1](https://raw.githubusercontent.com/to-shreds/apks/main/APK-Shelf-1.1.1.apk)** on Fire TV. It installs over versions 1.0.0 through 1.0.4 using the same signing certificate.
 2. Open APK Shelf. It defaults to **[to-shreds/apks](https://github.com/to-shreds/apks)**, using its default branch and repository root.
 3. For smaller apps, upload a normal `.apk` to that repository's root using **Add file → Upload files** (GitHub website limit: 25 MiB).
 4. For larger apps, open **[Releases](https://github.com/to-shreds/apks/releases)**, choose an existing release such as **Apk library → Edit**, and attach the `.apk` file as a release asset. You can also publish a new release. GitHub supports release assets up to 2 GiB each.
@@ -15,6 +15,14 @@ Each row identifies a **Repository file** or **Release: [release name]**. All pu
 The first time, allow APK Shelf under **Settings > My Fire TV > Developer Options > Install unknown apps**. The app has an **Allow installs** button to help. Some Fire OS versions use different wording or open the main settings screen instead. If Developer Options is hidden, open **About**, highlight the device name, and press Select seven times. Older devices use a global **Apps from Unknown Sources** setting.
 
 The default repository is **public**. Only upload software you have the right to redistribute publicly. No GitHub token is needed for its APKs or release assets.
+
+## Version 1.1.1: app catalog and updates
+
+Apps lists the newest indexed release of each product. Updates lists compatible newer APKs for installed packages. Archive shows virtual per-product folders with older releases, including already archived files in the default distribution repository. Each row shows actual APK version and publication date, installation status and compatibility; select it for release details and actions. Search, sorting, sequential user-confirmed updates, and optional notification checks are provided. APK Shelf is included in its own catalog. Check on launch, refresh on returning after 15 minutes or every 30 minutes while open, and request a roughly six-hour periodic background job. The OS controls actual scheduling; Android 13+ notifications require permission. Later dismisses the update offer without forcing installation.
+
+The default repository automatically generates a checksum-keyed package index from actual signed APK metadata. Unindexed files remain visible and are never grouped based on a guessed version. Root publication dates use Git commit history, release dates use GitHub release/asset publication metadata, and release details use the publication commit message or release notes. Known legacy package variants have explicit product mappings; grouping does not establish Android update compatibility. Different package IDs are separate installations and different signing certificates cannot update an installed app.
+
+For custom sources, the same index format can be provided as `apk-shelf-catalog.json` in the selected folder. Without it, regular repository/Release downloads remain available, with dates when GitHub provides them; grouping and installed-version detection require indexed metadata. Never move files simply to organize new versions.
 
 ## A different folder
 
@@ -74,13 +82,13 @@ Ordinary standalone `.apk` files are supported. Split packages (`.apks`, `.xapk`
 
 APK Shelf checks the expected byte count, Git SHA-1 blob digest for repository files or SHA-256 for Release assets, ZIP/APK manifest, and Android's APK preflight before opening the native installer. Large installs require enough free internal storage for both the APK download and installation. Release assets are downloaded from GitHub's approved HTTPS hosts; any GitHub access token is sent only to `api.github.com`, not to redirect destinations.
 
-The app loads Release metadata for the configured repository as well as the selected repository folder. It limits Releases pagination to 500 releases and 1,000 assets per release and warns when that limit is reached. Private Release downloads have been unit-tested but not tested against a real private GitHub repository. New files appear after manually selecting Refresh; no background polling occurs. Public unauthenticated API use normally has a limit of 60 requests per hour per IP.
+The app loads Release metadata for the configured repository as well as the selected repository folder. It limits Releases pagination to 500 releases and 1,000 assets per release and warns when that limit is reached. Private Release downloads have been unit-tested but not tested against a real private GitHub repository. New files are discovered on refresh and app launch. Version 1.1.1 also refreshes periodically while open and optionally schedules periodic background metadata checks. Public unauthenticated API use normally has a limit of 60 requests per hour per IP.
 
 This is for Android-based Fire OS devices, including the Fire TV Stick 4K Plus. Vega OS devices cannot run Android APKs. No Google Play Services, browser component, account server, analytics, advertising SDK, background service, or broad storage permission is used.
 
 ## Build and maintenance
 
-Package: `app.apkshelf.firetv`. Version: `1.0.4` / code `5`. Minimum Android API: 22. Target/compile API: 35. Native Java with platform widgets and networking; no external application runtime dependencies.
+Package: `app.apkshelf.firetv`. Version: `1.1.1` / code `7`. Minimum Android API: 22. Target/compile API: 35. Native Java with platform widgets and networking; no external application runtime dependencies.
 
 See [tools/README.md](tools/README.md) for the direct JDK/Android SDK build, [docs/VERIFICATION-1.0.4.md](docs/VERIFICATION-1.0.4.md) for installed-app inventory verification and Fire TV limitations (earlier records remain in [VERIFICATION-1.0.1.md](docs/VERIFICATION-1.0.1.md) and [VERIFICATION.md](docs/VERIFICATION.md)), and [HANDOFF.md](HANDOFF.md) for continuation state. The release signing key is backed up separately in the private project records; it is deliberately excluded from this source archive. Preserve that key and package name for future updates.
 
