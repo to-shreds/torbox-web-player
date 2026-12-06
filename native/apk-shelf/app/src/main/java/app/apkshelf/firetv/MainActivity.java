@@ -74,7 +74,6 @@ public final class MainActivity extends Activity {
     private EditText searchBox;
     private boolean batchActive;
     private boolean showUpdatePrompt;
-    private boolean notificationPermissionAsked;
     private final Runnable periodicRefresh = new Runnable() {
         @Override public void run() {
             if (foreground && !busy && !installerActive && !batchActive) refresh(false);
@@ -182,7 +181,7 @@ public final class MainActivity extends Activity {
         settingsButton = button("Folder settings", v -> showSettings());
         permissionButton = button("Allow installs", v -> openPermissionHelp(false));
         Button installedAppsButton = button("Installed apps", v -> {
-            if (!busy && !installerActive) startActivity(new Intent(this, InstalledAppsActivity.class));
+            if (!busy && !installerActive && !batchActive) startActivity(new Intent(this, InstalledAppsActivity.class));
         });
         toolbar.addView(refreshButton, equalToolbar());
         settingsButton.setText("Settings");
@@ -246,7 +245,7 @@ public final class MainActivity extends Activity {
         adapter = new ApkAdapter();
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> {
-            if (!busy && !installerActive && position < entries.size()) select(entries.get(position));
+            if (!busy && !installerActive && !batchActive && position < entries.size()) select(entries.get(position));
         });
         content.addView(list, new android.widget.FrameLayout.LayoutParams(-1, -1));
         emptyLabel = text("Loading APKs...", 17, MUTED);
@@ -343,7 +342,7 @@ public final class MainActivity extends Activity {
             if(!needle.isEmpty() && !(i.title()+" "+i.apk.name+" "+i.packageId).toLowerCase(Locale.ROOT).contains(needle)) continue;
             entries.add(i);
         }
-        Comparator<ShelfCatalog.Item> name=Comparator.comparing(ShelfCatalog.Item::title,String.CASE_INSENSITIVE_ORDER);
+        Comparator<ShelfCatalog.Item> name=(a,b)->a.title().compareToIgnoreCase(b.title());
         if(sort==1) Collections.sort(entries,(a,b)->{int v=b.date.compareTo(a.date);return v==0?name.compare(a,b):v;});
         else if(sort==2) Collections.sort(entries,(a,b)->{int v=Boolean.compare(!"Update".equals(ShelfCatalog.action(this,a)),!"Update".equals(ShelfCatalog.action(this,b)));return v==0?name.compare(a,b):v;});
         else Collections.sort(entries,(a,b)->{int v=name.compare(a,b);return v==0?ShelfCatalog.newer(b,a):v;});
@@ -362,20 +361,29 @@ public final class MainActivity extends Activity {
 
     private void offerUpdates() {
         List<ShelfCatalog.Item> updates=ShelfCatalog.updates(this,allItems);
-        if(updates.isEmpty()) return;
+        if(updates.isEmpty()) { maybeRequestNotifications(); return; }
         String key=ShelfCatalog.updateKey(updates);
-        if(key.equals(preferences.getString("offered_updates",""))) return;
+        if(key.equals(preferences.getString("offered_updates",""))) { maybeRequestNotifications(); return; }
         if(isFinishing() || isDestroyed()) return;
         preferences.edit().putString("offered_updates",key).apply();
         new AlertDialog.Builder(this).setTitle(updates.size()==1?"App update available":updates.size()+" app updates available")
                 .setMessage(updates.size()==1?updates.get(0).title()+" "+updates.get(0).versionLabel()+" is ready to install.":"Review available updates whenever you're ready.")
                 .setPositiveButton("View updates",(d,w)->changeTab(1))
-                .setNegativeButton("Later",null).show();
+                .setNegativeButton("Later",null)
+                .setOnDismissListener(d->maybeRequestNotifications()).show();
+    }
+    private void maybeRequestNotifications() {
+        if(Build.VERSION.SDK_INT>=33 && preferences.getBoolean("background_updates",true)
+                && !preferences.getBoolean("asked_notifications",false)
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED
+                && foreground && !busy && !batchActive && !installerActive) {
+            preferences.edit().putBoolean("asked_notifications",true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},77);
+        }
     }
 
     private void select(ShelfCatalog.Item item) {
         String action=ShelfCatalog.action(this,item);
-        PackageInfo installed=ShelfCatalog.installed(this,item);
         String compatible=ShelfCatalog.compatibility(this,item);
         String message=item.versionLabel()+"  |  Published: "+item.dateLabel()+"\n"+ShelfCatalog.installedLabel(this,item)
                 +"\n"+item.apk.name+"  |  "+size(item.apk.size)
@@ -591,7 +599,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        if (busy) return;
+        if (busy || batchActive || installerActive) return;
         ScrollView scroll = new ScrollView(this);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
@@ -751,6 +759,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (busy) cancelOperation("Cancelled.");
+        else if(tab!=0) changeTab(0);
         else super.onBackPressed();
     }
     @Override public boolean onKeyUp(int code, KeyEvent event) {

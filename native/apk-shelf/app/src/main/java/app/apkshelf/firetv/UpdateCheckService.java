@@ -26,6 +26,7 @@ public final class UpdateCheckService extends JobService {
         JobScheduler scheduler=(JobScheduler)c.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if(scheduler==null) return;
         if(!enabled) { scheduler.cancel(JOB); return; }
+        for(JobInfo existing:scheduler.getAllPendingJobs()) if(existing.getId()==JOB) return;
         JobInfo job=new JobInfo.Builder(JOB,new ComponentName(c,UpdateCheckService.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(6L*60*60*1000).setPersisted(true).build();
         scheduler.schedule(job);

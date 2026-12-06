@@ -182,7 +182,7 @@ final class ShelfCatalog {
             if(before==null || newer(i,before)>0) best.put(i.group(),i);
         }
         List<Item> results=new ArrayList<>(best.values());
-        Collections.sort(results,Comparator.comparing(Item::title,String.CASE_INSENSITIVE_ORDER));
+        Collections.sort(results,(a,b)->a.title().compareToIgnoreCase(b.title()));
         return results;
     }
     static String updateKey(List<Item> updates) {
