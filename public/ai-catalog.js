@@ -73,7 +73,7 @@ export function localFactAnswer(intent,lookup){
   if(lookup.state!=='found'){
     if(lookup.state==='ambiguous'){
       const matches=lookup.matches||[];
-      return {kind:'clarify',message:matches.length?'Several catalog titles have that name. Which one did you mean?':'Which movie or show do you mean?',choices:matches.map(m=>'Describe '+label(m)+(m.type==='series'?' (TV series)':'')).slice(0,4),rows:matches.map(meta=>({meta,reason:'Possible title match'})),titles:[]};
+      return {kind:'clarify',message:matches.length?'Several catalog titles have that name. Which one did you mean?':'Which movie or show do you mean?',choices:matches.map(m=>'Describe the '+m.type+' '+m.name+(year(m.year)?' ('+year(m.year)+')':'')).slice(0,4),rows:matches.map(meta=>({meta,reason:'Possible title match'})),titles:[]};
     }
     return {kind:'answer',message:lookup.state==='unavailable'?'The movie catalog is temporarily unavailable. I cannot verify this title right now.':'I could not confirm an exact catalog match for '+intent.title+'. That does not mean it does not exist. Try the release year, an alternate title or an actor.',choices:[],rows:[],titles:[]};
   }
