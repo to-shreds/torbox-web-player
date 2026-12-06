@@ -170,3 +170,30 @@ test('prior clarification reaches provider, with original request, newest turns 
   assert.equal(body.messages.length,2);assert.equal(body.messages[0].role,'system');return good();
  }});
 });
+
+test('v3 discovery protocol preserves old clients and validates structured catalog filters',()=>{
+ const filters={type:'movie',genre:'Thriller',fromYear:2015,toYear:2026,minRating:7,sort:'rating'};
+ const obj={message:'Here are matching thrillers.',titles:[],kind:'catalog',choices:[],filters};
+ assert.deepEqual(parseSuggestions(JSON.stringify(obj),8),{message:obj.message,titles:[]});
+ assert.deepEqual(parseSuggestions(JSON.stringify(obj),8,3),{...obj});
+ for(const bad of [{...filters,genre:'unknown'},{...filters,fromYear:2026,toYear:2015},{...filters,minRating:11},{...filters,type:'https://bad'}]){
+  assert.throws(()=>parseSuggestions(JSON.stringify({...obj,filters:bad}),8,3),/INVALID_OUTPUT/);
+ }
+});
+test('v3 clarification choices are capped and deduplicated; factual response is longer',()=>{
+ const clar={message:'What genre?',titles:[],kind:'clarify',choices:['Comedy','Comedy','Drama',null],filters:{}};
+ assert.deepEqual(parseSuggestions(JSON.stringify(clar),8,3).choices,['Comedy','Drama']);
+ const msg='x'.repeat(1000);assert.equal(parseSuggestions(JSON.stringify({message:msg,titles:[],kind:'answer'}),8,3).message.length,1000);
+ assert.equal(parseSuggestions(JSON.stringify({message:msg,titles:[]}),8).message.length,320);
+});
+test('v3 model receives bounded facts and one structured action schema',async()=>{
+ let calls=0;
+ const query='Is that scary?',raw={query,discoveryVersion:3,allowClarify:false,facts:[{id:'tt1234567',type:'movie',title:'Fixture Film',year:'2026',overview:'A strange event.',cast:['Actor'],rating:7,poster:'never send this'}]};
+ const result=await discover(raw,{env,fetchFn:async(url,opts)=>{
+  calls++;const body=JSON.parse(opts.body),payload=JSON.parse(body.messages.at(-1).content),properties=body.response_format.json_schema.schema.properties;
+  assert.equal(payload.query,query);assert.equal(payload.allowClarify,false);assert.equal(payload.facts[0].overview,'A strange event.');assert.equal(payload.facts[0].poster,undefined);
+  assert.ok(properties.kind.enum.includes('catalog'));assert.ok(properties.choices);assert.ok(properties.filters);
+  return Response.json({model:'test-free',choices:[{message:{content:JSON.stringify({kind:'answer',message:'Potentially unsettling.',titles:[],choices:[],filters:{type:'both',genre:'',fromYear:0,toYear:0,minRating:0,sort:'popular'}})},finish_reason:'stop'}],usage:{cost:0}});
+ }});
+ assert.equal(calls,1);assert.equal(result.kind,'answer');assert.equal(result.message,'Potentially unsettling.');
+});
