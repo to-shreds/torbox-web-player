@@ -7,6 +7,13 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ActivityInfo;
+import android.text.TextWatcher;
+import android.text.Editable;
+import android.widget.CheckBox;
+import java.util.Comparator;
+import java.util.Collections;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -57,7 +64,23 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final GitHubClient client = new GitHubClient();
-    private final List<GitHubClient.ApkEntry> entries = new ArrayList<>();
+    private final List<ShelfCatalog.Item> entries = new ArrayList<>();
+    private final List<ShelfCatalog.Item> allItems = new ArrayList<>();
+    private final List<ShelfCatalog.Item> updateQueue = new ArrayList<>();
+    private int tab = 0, sort = 0;
+    private long lastRefresh = 0;
+    private String query = "";
+    private Button appsTab, updatesTab, archiveTab, sortButton, batchButton;
+    private EditText searchBox;
+    private boolean batchActive;
+    private boolean showUpdatePrompt;
+    private boolean notificationPermissionAsked;
+    private final Runnable periodicRefresh = new Runnable() {
+        @Override public void run() {
+            if (foreground && !busy && !installerActive && !batchActive) refresh(false);
+            main.postDelayed(this, 30L*60*1000);
+        }
+    };
     private SharedPreferences preferences;
     private RepoConfig config;
     private TokenStore tokenStore;
@@ -88,7 +111,10 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        if (ShelfCatalog.television(this)) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        }
         preferences = getSharedPreferences("settings", MODE_PRIVATE);
         migrateOriginalDefault();
         tokenStore = new TokenStore(this);
@@ -103,7 +129,9 @@ public final class MainActivity extends Activity {
         waitingForPermission = preferences.getBoolean("waiting_permission", false);
         restorePending();
         buildScreen();
-        refresh();
+        if (getIntent().getBooleanExtra("show_updates",false)) tab=1;
+        UpdateCheckService.schedule(this, preferences.getBoolean("background_updates",true));
+        refresh(true);
     }
 
     /**
@@ -133,9 +161,9 @@ public final class MainActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
-        root.setPadding(dp(40), dp(24), dp(40), dp(20));
+        root.setPadding(dp(12), dp(10), dp(12), dp(8));
         root.setFitsSystemWindows(true);
-        TextView title = text("APK Shelf", 29, TEXT);
+        TextView title = text("APK Shelf", 22, TEXT);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         root.addView(title);
 
@@ -143,8 +171,8 @@ public final class MainActivity extends Activity {
         sourceLabel.setMaxLines(2);
         sourceLabel.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams sourceParams = matchWrap();
-        sourceParams.topMargin = dp(10);
-        sourceParams.bottomMargin = dp(12);
+        sourceParams.topMargin = dp(2);
+        sourceParams.bottomMargin = dp(3);
         root.addView(sourceLabel, sourceParams);
         updateSource();
 
@@ -156,17 +184,49 @@ public final class MainActivity extends Activity {
         Button installedAppsButton = button("Installed apps", v -> {
             if (!busy && !installerActive) startActivity(new Intent(this, InstalledAppsActivity.class));
         });
-        toolbar.addView(refreshButton, toolbarParams());
-        toolbar.addView(settingsButton, toolbarParams());
-        toolbar.addView(permissionButton, toolbarParams());
-        toolbar.addView(installedAppsButton, toolbarParams());
+        toolbar.addView(refreshButton, equalToolbar());
+        settingsButton.setText("Settings");
+        toolbar.addView(settingsButton, equalToolbar());
+        permissionButton.setText("Allow installs");
+        toolbar.addView(permissionButton, equalToolbar());
+        toolbar.addView(installedAppsButton, equalToolbar());
         root.addView(toolbar);
+
+        LinearLayout tabs = new LinearLayout(this);
+        appsTab = button("Apps", v -> changeTab(0));
+        updatesTab = button("Updates", v -> changeTab(1));
+        archiveTab = button("Archive", v -> changeTab(2));
+        tabs.addView(appsTab,equalToolbar());
+        tabs.addView(updatesTab,equalToolbar());
+        tabs.addView(archiveTab,equalToolbar());
+        root.addView(tabs);
+
+        LinearLayout search = new LinearLayout(this);
+        searchBox = new EditText(this);
+        searchBox.setSingleLine(true);
+        searchBox.setTextSize(13);
+        searchBox.setTextColor(TEXT);
+        searchBox.setHintTextColor(MUTED);
+        searchBox.setHint("Search apps");
+        searchBox.setInputType(InputType.TYPE_CLASS_TEXT);
+        searchBox.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
+            public void onTextChanged(CharSequence s,int start,int before,int count) { query=s.toString(); renderEntries(); }
+            public void afterTextChanged(Editable e) {}
+        });
+        search.addView(searchBox,new LinearLayout.LayoutParams(0,dp(40),1));
+        sortButton=button("A–Z",v->{sort=(sort+1)%3;renderEntries();});
+        search.addView(sortButton,toolbarParams());
+        batchButton=button("Update all",v->startBatch());
+        batchButton.setVisibility(View.GONE);
+        search.addView(batchButton,toolbarParams());
+        root.addView(search);
 
         countLabel = text("APKS", 12, MUTED);
         countLabel.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         LinearLayout.LayoutParams countParams = matchWrap();
-        countParams.topMargin = dp(16);
-        countParams.bottomMargin = dp(7);
+        countParams.topMargin = dp(4);
+        countParams.bottomMargin = dp(3);
         root.addView(countLabel, countParams);
 
         android.widget.FrameLayout content = new android.widget.FrameLayout(this);
@@ -175,7 +235,7 @@ public final class MainActivity extends Activity {
         list.setId(View.generateViewId());
         list.setCacheColorHint(Color.TRANSPARENT);
         list.setDivider(new android.graphics.drawable.ColorDrawable(BG));
-        list.setDividerHeight(dp(6));
+        list.setDividerHeight(dp(2));
         list.setSelector(focusBackground());
         list.setDrawSelectorOnTop(false);
         list.setItemsCanFocus(false);
@@ -186,7 +246,7 @@ public final class MainActivity extends Activity {
         adapter = new ApkAdapter();
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> {
-            if (!busy && !installerActive && position < entries.size()) download(entries.get(position));
+            if (!busy && !installerActive && position < entries.size()) select(entries.get(position));
         });
         content.addView(list, new android.widget.FrameLayout.LayoutParams(-1, -1));
         emptyLabel = text("Loading APKs...", 17, MUTED);
@@ -215,10 +275,10 @@ public final class MainActivity extends Activity {
         transferActions.addView(cancelButton, toolbarParams());
         transferActions.addView(installButton, toolbarParams());
         statusArea.addView(transferActions);
-        TextView hint = text("SELECT  Install       MENU  Refresh       BACK  Cancel / Exit", 11, MUTED);
+        TextView hint = text("SELECT  Details       MENU  Refresh       BACK  Cancel / Exit", 11, MUTED);
         LinearLayout.LayoutParams hintParams = matchWrap();
-        hintParams.topMargin = dp(9);
-        root.addView(hint, hintParams);
+        hintParams.topMargin = dp(2);
+        if (ShelfCatalog.television(this)) root.addView(hint, hintParams);
         setContentView(root);
         refreshButton.requestFocus();
     }
@@ -229,8 +289,10 @@ public final class MainActivity extends Activity {
                 + "  [" + (config.ref.isEmpty() ? "default branch" : config.ref) + "]");
     }
 
-    private void refresh() {
-        if (busy || installerActive) return;
+    private void refresh() { refresh(true); }
+    private void refresh(boolean interactive) {
+        if (busy || installerActive || batchActive) return;
+        showUpdatePrompt=interactive;
         final int operation = beginOperation("Loading APKs...");
         final GitHubClient.Cancellation cancellation = active;
         final RepoConfig source = config;
@@ -238,29 +300,125 @@ public final class MainActivity extends Activity {
         emptyLabel.setText("Loading APKs...");
         worker.execute(() -> {
             try {
-                final GitHubClient.Listing result = client.listAll(source, auth, cancellation);
+                final ShelfCatalog.Result result = ShelfCatalog.load(client, source, auth, cancellation);
                 main.post(() -> {
                     if (!current(operation)) return;
                     endOperation();
-                    entries.clear();
-                    entries.addAll(result.entries);
-                    adapter.notifyDataSetChanged();
-                    countLabel.setText(entries.size() + (entries.size() == 1 ? " APK" : " APKS"));
-                    emptyLabel.setText("No APKs found.\nAdd APKs to the repository or a published Release, then Refresh.");
-                    String message = entries.isEmpty() ? "No APKs found."
-                            : "Select an APK to install.";
+                    allItems.clear();
+                    allItems.addAll(result.items);
+                    lastRefresh=System.currentTimeMillis();
+                    renderEntries();
+                    String message = allItems.isEmpty() ? "No APKs found."
+                            : "Checked " + new java.text.SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(new java.util.Date(lastRefresh));
                     if (result.warning != null && !result.warning.isEmpty()) message = result.warning;
                     if (credentialsError != null) message = credentialsError;
                     statusLabel.setText(message);
-                    if (!entries.isEmpty() && foreground) { list.setSelection(0); list.requestFocus(); }
+                    if (!entries.isEmpty() && foreground && interactive) { list.setSelection(0); list.requestFocus(); }
                     if (foreground && waitingForPermission && pendingFile != null
                             && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
                         installPending();
+                    } else if (foreground && !installerActive) {
+                        offerUpdates();
                     }
                 });
             } catch (Exception e) { reportFailure(operation, e, false); }
         });
     }
+
+    private void changeTab(int next) {
+        if (busy || installerActive || batchActive) return;
+        tab=next;
+        if(searchBox!=null) searchBox.setText("");
+        renderEntries();
+    }
+
+    private void renderEntries() {
+        if(adapter==null || countLabel==null || updatesTab==null) return;
+        List<ShelfCatalog.Item> updates=ShelfCatalog.updates(this,allItems);
+        entries.clear();
+        List<ShelfCatalog.Item> source=tab==1?updates:allItems;
+        String needle=query.trim().toLowerCase(Locale.ROOT);
+        for(ShelfCatalog.Item i:source) {
+            if(tab==0 && i.archived || tab==2 && !i.archived) continue;
+            if(!needle.isEmpty() && !(i.title()+" "+i.apk.name+" "+i.packageId).toLowerCase(Locale.ROOT).contains(needle)) continue;
+            entries.add(i);
+        }
+        Comparator<ShelfCatalog.Item> name=Comparator.comparing(ShelfCatalog.Item::title,String.CASE_INSENSITIVE_ORDER);
+        if(sort==1) Collections.sort(entries,(a,b)->{int v=b.date.compareTo(a.date);return v==0?name.compare(a,b):v;});
+        else if(sort==2) Collections.sort(entries,(a,b)->{int v=Boolean.compare(!"Update".equals(ShelfCatalog.action(this,a)),!"Update".equals(ShelfCatalog.action(this,b)));return v==0?name.compare(a,b):v;});
+        else Collections.sort(entries,(a,b)->{int v=name.compare(a,b);return v==0?ShelfCatalog.newer(b,a):v;});
+        appsTab.setText("Apps");
+        updatesTab.setText("Updates ("+updates.size()+")");
+        archiveTab.setText("Archive");
+        appsTab.setSelected(tab==0);
+        updatesTab.setSelected(tab==1);
+        archiveTab.setSelected(tab==2);
+        sortButton.setText(sort==0?"A–Z":sort==1?"Newest":"Updates first");
+        batchButton.setVisibility(tab==1 && !updates.isEmpty()?View.VISIBLE:View.GONE);
+        countLabel.setText(entries.size()+(entries.size()==1?" app":" apps"));
+        emptyLabel.setText(tab==1?"All apps are up to date.":tab==2?"No archived versions.":"No matching apps.");
+        adapter.notifyDataSetChanged();
+    }
+
+    private void offerUpdates() {
+        List<ShelfCatalog.Item> updates=ShelfCatalog.updates(this,allItems);
+        if(updates.isEmpty()) return;
+        String key=ShelfCatalog.updateKey(updates);
+        if(key.equals(preferences.getString("offered_updates",""))) return;
+        if(isFinishing() || isDestroyed()) return;
+        preferences.edit().putString("offered_updates",key).apply();
+        new AlertDialog.Builder(this).setTitle(updates.size()==1?"App update available":updates.size()+" app updates available")
+                .setMessage(updates.size()==1?updates.get(0).title()+" "+updates.get(0).versionLabel()+" is ready to install.":"Review available updates whenever you're ready.")
+                .setPositiveButton("View updates",(d,w)->changeTab(1))
+                .setNegativeButton("Later",null).show();
+    }
+
+    private void select(ShelfCatalog.Item item) {
+        String action=ShelfCatalog.action(this,item);
+        PackageInfo installed=ShelfCatalog.installed(this,item);
+        String compatible=ShelfCatalog.compatibility(this,item);
+        String message=item.versionLabel()+"  |  Published: "+item.dateLabel()+"\n"+ShelfCatalog.installedLabel(this,item)
+                +"\n"+item.apk.name+"  |  "+size(item.apk.size)
+                +(item.notes.isEmpty()?"":"\n\nWhat's new:\n"+item.notes);
+        if(!compatible.isEmpty()) message+="\n\n"+compatible+".";
+        if("Different signing key".equals(action)) message+="\n\nThis build cannot replace the installed app. Keep your existing installation.";
+        if("Older version".equals(action)) message+="\n\nAndroid normally blocks downgrading an installed app.";
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(item.title()).setMessage(message).setNegativeButton("Back",null);
+        if("Open".equals(action)) {
+            Intent launch=getPackageManager().getLeanbackLaunchIntentForPackage(item.packageId);
+            if(launch==null) launch=getPackageManager().getLaunchIntentForPackage(item.packageId);
+            final Intent target=launch;
+            if(target!=null) dialog.setPositiveButton("Open",(d,w)->{try{startActivity(target);}catch(RuntimeException e){showMessage("Cannot open app","Use the system app launcher.");}});
+            dialog.setNeutralButton("Reinstall",(d,w)->download(item.apk));
+        } else if("Install".equals(action)||"Update".equals(action)) {
+            dialog.setPositiveButton(action,(d,w)->download(item.apk));
+        } else if("Older version".equals(action)) {
+            dialog.setNeutralButton("Try install",(d,w)->download(item.apk));
+        }
+        dialog.show();
+    }
+
+    private void startBatch() {
+        if(busy || installerActive || batchActive) return;
+        List<ShelfCatalog.Item> updates=ShelfCatalog.updates(this,allItems);
+        if(updates.isEmpty()) return;
+        new AlertDialog.Builder(this).setTitle("Update "+updates.size()+" apps?")
+                .setMessage("Each app will open Android's installer in turn. Confirm each installation. APK Shelf itself is updated last.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Start",(d,w)->{
+                    updateQueue.clear();updateQueue.addAll(updates);
+                    Collections.sort(updateQueue,(a,b)->Boolean.compare(a.packageId.equals(getPackageName()),b.packageId.equals(getPackageName())));
+                    batchActive=true;nextUpdate();
+                }).show();
+    }
+
+    private void nextUpdate() {
+        if(!batchActive) return;
+        if(updateQueue.isEmpty()) {batchActive=false;renderEntries();statusLabel.setText("Updates completed.");return;}
+        ShelfCatalog.Item item=updateQueue.remove(0);
+        download(item.apk);
+    }
+
+    private void stopBatch() { batchActive=false;updateQueue.clear(); }
 
     private void download(final GitHubClient.ApkEntry entry) {
         final int operation = beginOperation("Downloading " + entry.name + "...");
@@ -328,9 +486,10 @@ public final class MainActivity extends Activity {
         main.post(() -> {
             if (!current(operation)) return;
             endOperation();
+            stopBatch();
             statusLabel.setText(safeMessage);
             if (entries.isEmpty()) emptyLabel.setText("Could not load APKs.\nCheck Folder settings, then Refresh.");
-            if (foreground) {
+            if (foreground && (download || showUpdatePrompt)) {
                 new AlertDialog.Builder(this).setTitle(download ? "Download stopped" : "Could not load APKs")
                         .setMessage(safeMessage).setPositiveButton("OK", null).show();
             }
@@ -371,6 +530,7 @@ public final class MainActivity extends Activity {
         if (active != null) active.cancel();
         generation++;
         endOperation();
+        stopBatch();
         statusLabel.setText(message);
         if (entries.isEmpty()) emptyLabel.setText("Select Refresh to load APKs.");
         refreshButton.requestFocus();
@@ -439,6 +599,11 @@ public final class MainActivity extends Activity {
         scroll.addView(form);
         TextView explanation = text("Lists APKs from the selected folder and published Releases. Subfolders excluded. Public repositories require no token.", 14, MUTED);
         form.addView(explanation);
+        CheckBox background = new CheckBox(this);
+        background.setText("Check for updates in background");
+        background.setTextColor(TEXT);
+        background.setChecked(preferences.getBoolean("background_updates",true));
+        form.addView(background);
         EditText repository = field(form, "Repository (owner/name)", config.owner + "/" + config.repo, false);
         EditText ref = field(form, "Branch or tag (blank uses the default branch)", config.ref, false);
         EditText folder = field(form, "Folder (blank uses the repository root)", config.folder, false);
@@ -460,15 +625,22 @@ public final class MainActivity extends Activity {
                     }
                     tokenStore.write(nextToken);
                     if (!preferences.edit().putString("repository", next.owner + "/" + next.repo)
-                            .putString("ref", next.ref).putString("folder", next.folder).commit()) {
+                            .putString("ref", next.ref).putString("folder", next.folder)
+                            .putBoolean("background_updates",background.isChecked()).commit()) {
                         throw new IOException("Could not save the GitHub folder. Try again.");
                     }
                     config = next;
                     token = nextToken;
                     credentialsError = null;
                     clearPending();
+                    allItems.clear();
                     entries.clear();
                     adapter.notifyDataSetChanged();
+                    UpdateCheckService.schedule(this,background.isChecked());
+                    if (background.isChecked() && Build.VERSION.SDK_INT>=33
+                            && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},77);
+                    }
                     updateSource();
                     ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(repository.getWindowToken(), 0);
                     dialog.dismiss();
@@ -537,12 +709,21 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        main.removeCallbacks(periodicRefresh);
+        main.postDelayed(periodicRefresh,30L*60*1000);
+        if(!busy && !installerActive && !batchActive && lastRefresh!=0 && System.currentTimeMillis()-lastRefresh>=15L*60*1000) refresh(false);
+        else if(!busy) renderEntries();
         if (waitingForPermission && pendingFile != null && !busy && !installerActive
                 && (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls())) {
             installPending();
         }
     }
-    @Override protected void onPause() { foreground = false; super.onPause(); }
+    @Override protected void onPause() { foreground = false; main.removeCallbacks(periodicRefresh); super.onPause(); }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if(intent.getBooleanExtra("show_updates",false)) {tab=1;renderEntries();refresh(false);}
+    }
     @Override protected void onStop() {
         if (busy) cancelOperation("Download stopped when app left screen.");
         super.onStop();
@@ -551,9 +732,17 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == INSTALL_REQUEST) {
             installerActive = false;
-            statusLabel.setText(result == RESULT_OK ? "Installation completed."
-                    : "Installer closed. Select Install downloaded APK to retry.");
-            installButton.requestFocus();
+            if(result==RESULT_OK) {
+                if(pendingFile!=null) pendingFile.delete();
+                clearPending();
+                renderEntries();
+                statusLabel.setText("Installation completed.");
+                if(batchActive) main.postDelayed(()->nextUpdate(),400);
+            } else {
+                stopBatch();
+                statusLabel.setText("Installer closed. Select Install downloaded APK to retry.");
+                installButton.requestFocus();
+            }
         }
         if (request == SETTINGS_REQUEST && pendingFile != null) {
             statusLabel.setText("Select Install downloaded APK to continue.");
@@ -594,9 +783,9 @@ public final class MainActivity extends Activity {
         button.setTextColor(TEXT);
         button.setTextSize(14);
         button.setAllCaps(false);
-        button.setMinHeight(dp(42));
-        button.setMinimumHeight(dp(42));
-        button.setPadding(dp(18), dp(7), dp(18), dp(7));
+        button.setMinHeight(dp(36));
+        button.setMinimumHeight(dp(36));
+        button.setPadding(dp(7), dp(3), dp(7), dp(3));
         button.setBackground(focusBackground());
         button.setOnClickListener(action);
         button.setOnFocusChangeListener((view, focused) -> view.setElevation(focused ? dp(4) : 0));
@@ -619,10 +808,14 @@ public final class MainActivity extends Activity {
         return shape;
     }
     private LinearLayout.LayoutParams toolbarParams() {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(42));
-        p.rightMargin = dp(10);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, dp(38));
+        p.rightMargin = dp(4);
         p.topMargin = dp(4);
         return p;
+    }
+    private LinearLayout.LayoutParams equalToolbar() {
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(38),1);
+        p.rightMargin=dp(3);p.topMargin=dp(3);return p;
     }
     private LinearLayout.LayoutParams matchWrap() { return new LinearLayout.LayoutParams(-1, -2); }
     private static String size(long bytes) {
@@ -632,7 +825,7 @@ public final class MainActivity extends Activity {
     }
     private final class ApkAdapter extends BaseAdapter {
         @Override public int getCount() { return entries.size(); }
-        @Override public GitHubClient.ApkEntry getItem(int position) { return entries.get(position); }
+        @Override public ShelfCatalog.Item getItem(int position) { return entries.get(position); }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View convert, ViewGroup parent) {
             LinearLayout row;
@@ -641,9 +834,9 @@ public final class MainActivity extends Activity {
             if (convert == null) {
                 row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(18), dp(10), dp(18), dp(10));
-                row.setMinimumHeight(dp(63));
-                filename = text("", 17, TEXT);
+                row.setPadding(dp(9), dp(5), dp(9), dp(5));
+                row.setMinimumHeight(dp(42));
+                filename = text("", 15, TEXT);
                 filename.setSingleLine(true);
                 filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);
                 detail = text("", 12, MUTED);
@@ -654,11 +847,10 @@ public final class MainActivity extends Activity {
                 filename = (TextView) row.getChildAt(0);
                 detail = (TextView) row.getChildAt(1);
             }
-            GitHubClient.ApkEntry entry = getItem(position);
-            filename.setText(entry.name);
-            detail.setText(size(entry.size) + (entry.release
-                    ? "    Release: " + entry.releaseTitle
-                    : "    Repository file"));
+            ShelfCatalog.Item entry = getItem(position);
+            String action=ShelfCatalog.action(MainActivity.this,entry);
+            filename.setText(entry.title()+"   |   "+action);
+            detail.setText(entry.versionLabel()+"  •  "+entry.dateLabel()+"  •  "+ShelfCatalog.installedLabel(MainActivity.this,entry));
             return row;
         }
     }
