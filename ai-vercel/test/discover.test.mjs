@@ -85,7 +85,7 @@ test('HTTP handler reports account-wide rate limit rather than generic unavailab
   const res=mockRes();await h(publicReq('free quota'),res);assert.equal(res.statusCode,429);assert.equal(res.data.error,'AI_RATE_LIMITED');assert.equal(res.data.diagnostic.reason,'ACCOUNT_RATE_LIMIT');assert.equal(res.headers['Retry-After'],'60');
 });
 
-test('a forged anonymous routing opt-in stays free and a private policy can use OpenAI', async () => {
+test('code-free app requests use central policy and can use managed OpenAI', async () => {
  const access='fixture-authorization-token-0123456789';
  const env={AI_ACCESS_TOKEN:access,OPENROUTER_API_KEY:'free',ONEMIN_API_KEY:'1min',ROUTING_SERVICE_TOKEN:'routing-fixture'};
  const reply={message:'Matches',titles:[{title:'Groundhog Day',year:1993,type:'movie',reason:'A time loop',imdbId:'tt0107048'}]};
@@ -107,13 +107,14 @@ test('a forged anonymous routing opt-in stays free and a private policy can use 
     ...(token?{authorization:'Bearer '+token}:{})},body:{query:'time loop movie',routingVersion:1,freeOnly:false}},res);
   return res;
  };
- assert.equal((await invoke(null)).code,429);
- assert.deepEqual(events,['free']);
+ const publicResult=await invoke(null);
+ assert.equal(publicResult.code,200);assert.equal(publicResult.data.provider,'openai');
+ assert.deepEqual(events,['policy','free','openai','report']);
  events.length=0;
  const privateResult=await invoke(access);
  assert.equal(privateResult.code,200);
  assert.equal(privateResult.data.provider,'openai');
- assert.deepEqual(events,['policy','free','openai','report']);
+ assert.deepEqual(events,['policy']);assert.equal(privateResult.data.cached,true);
 });
 
 test('authenticated TorBox uses the centrally selected 1min model and preserves strict output validation',async()=>{
@@ -128,4 +129,29 @@ test('authenticated TorBox uses the centrally selected 1min model and preserves 
  }});
  const res=mockRes();await h(req('managed model',{body:{query:'managed model',routingVersion:1,freeOnly:false,fallbackModel:'gpt-4.1-nano'}}),res);
  assert.equal(res.statusCode,200);assert.equal(res.data.model,'gpt-6-luna');assert.deepEqual(events,['policy','free','1min','report']);
+});
+
+test('central model selection, pauses and revision changes apply without an access code',async()=>{
+ let revision=1,order=['openrouter'],calls=0;
+ const h=createHandler({env:{OPENROUTER_API_KEY:'fixture',ROUTING_SERVICE_TOKEN:'fixture'},logger:()=>{},fetchFn:async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url.endsWith('/api/routing'))return Response.json(body.action==='policy'?{revision,order,freeModel:'nvidia/nemotron-3.5-super-vl:free'}:{ok:true});
+  calls++;assert.equal(body.model,'nvidia/nemotron-3.5-super-vl:free');return good(body.model);
+ }});
+ const a=mockRes();await h(publicReq('same',{freeOnly:true,fallbackModel:'ignored',routingVersion:2}),a);
+ assert.equal(a.statusCode,200);assert.equal(calls,1);
+ order=[];revision++;
+ const b=mockRes();await h(publicReq('same',{routingVersion:2}),b);assert.equal(b.statusCode,503);assert.equal(b.data.error,'AI_PAUSED');assert.equal(calls,1);
+ order=['openrouter'];revision++;
+ const c=mockRes();await h(publicReq('same',{routingVersion:2}),c);assert.equal(c.statusCode,200);assert.equal(calls,2);
+});
+test('unavailable central policy fails closed without generating or using a cached response',async()=>{
+ let available=true,calls=0;
+ const h=createHandler({env:{...env,ROUTING_SERVICE_TOKEN:'fixture'},logger:()=>{},fetchFn:async(url,opts)=>{
+  const body=JSON.parse(opts.body);
+  if(url.endsWith('/api/routing')){if(!available)throw new Error('offline');return Response.json(body.action==='policy'?{revision:1,order:['openrouter']}:{ok:true});}
+  calls++;return good();
+ }});
+ const a=mockRes();await h(publicReq('same'),a);assert.equal(a.statusCode,200);
+ available=false;const b=mockRes();await h(publicReq('same'),b);assert.equal(b.statusCode,503);assert.equal(calls,1);
 });

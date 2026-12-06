@@ -19,7 +19,7 @@ export function createDiagnostic({env=process.env,fetcher=fetch}={}){
    if(!before.order.length)return res.status(200).json({...base,ok:false,skipped:true,reason:"disabled"});
    const out={code:0,value:null,setHeader(){},status(n){this.code=n;return this},json(v){this.value=v;return this},end(){return this}};
    const start=Date.now();
-   await handler({method:"POST",headers:{origin:"https://to-shreds.github.io","content-type":"application/json",authorization:"Bearer "+env.AI_ACCESS_TOKEN},body:{query:"A family-friendly animated movie about animals",count:1,freeOnly:false,routingVersion:1}},out);
+   await handler({method:"POST",headers:{origin:"https://to-shreds.github.io","content-type":"application/json"},body:{query:"A family-friendly animated movie about animals",count:1,freeOnly:false,routingVersion:2}},out);
    const after=await policy(),v=out.value??{},valid=out.code===200&&Array.isArray(v.titles)&&v.titles.length>0;
    return res.status(200).json({...base,ok:valid&&after.revision===before.revision,revision:before.revision,feature:"torbox",httpStatus:out.code,provider:safe(v.provider),model:safe(v.model),cached:v.cached===true,elapsedMs:Date.now()-start,reason:after.revision!==before.revision?"configuration_changed_during_test":valid?"validated_sample":safe(v.diagnostic?.reason)??"sample_failed"});
   }catch{return res.status(200).json({...base,ok:false,reason:"test_unavailable"})}

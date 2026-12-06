@@ -146,7 +146,7 @@ export async function discover(raw,options={}){
       throw error;
     }
   };
-  // Anonymous requests never enter the private routing or reporting path.
+  // Managed requests use the server policy; legacy unmanaged free-only remains supported.
   const chosen=input.freeOnly?['openrouter']:order;
   if(!chosen.length)throw discoveryError('AI_PAUSED',new ProviderFailure('AI_PAUSED'));
   const budgets=input.freeOnly?[25000,26000,0]:chosen.includes('openai')?[11000,6000,11000]:rpc?[19000,13000,20000]:[20000,15000,22000];
@@ -187,8 +187,8 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     if(origin){res.setHeader('Access-Control-Allow-Origin',origin);res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');res.setHeader('Access-Control-Allow-Headers','Authorization, Content-Type');res.setHeader('Access-Control-Max-Age','600');}
     if(req.method==='OPTIONS')return res.status(204).end();
     if(req.method!=='POST')return res.status(405).json({error:'METHOD_NOT_ALLOWED'});
-    // No access code is required for free discovery. A supplied code must
-    // authenticate before it can authorize use of the credit-bearing fallback.
+    // The owner authorizes code-free app requests through Project Manager policy.
+    // Keep legacy bearer validation for old clients; never expose service credentials.
     const header=req.headers.authorization;
     const paidAccess=authorized(header,env.AI_ACCESS_TOKEN);
     if(header!==undefined&&!paidAccess)return res.status(401).json({error:'AI_ACCESS_REQUIRED'});
@@ -196,13 +196,14 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     if(!String(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))return res.status(415).json({error:'JSON_REQUIRED'});
     if(Number(req.headers['content-length']||0)>18000)return res.status(413).json({error:'REQUEST_TOO_LARGE'});
     let input,aware;
-    try{const raw=typeof req.body==='string'?JSON.parse(req.body):req.body;if(JSON.stringify(raw??null).length>18000)throw new Error('INVALID_REQUEST');input=normalizeInput(raw);aware=raw.routingVersion===1;}
+    try{const raw=typeof req.body==='string'?JSON.parse(req.body):req.body;if(JSON.stringify(raw??null).length>18000)throw new Error('INVALID_REQUEST');input=normalizeInput(raw);aware=raw.routingVersion===1||raw.routingVersion===2;}
     catch{return res.status(400).json({error:'INVALID_REQUEST'});}
-    // Enforce the paid boundary before cache lookup/coalescing. An anonymous
-    // request cannot join a credit-bearing request, even with freeOnly:false.
+    // Without central configuration, retain the legacy free-only boundary.
     if(!paidAccess)input.freeOnly=true;
     let route={order:['openrouter','1min'],revision:0},rpc=null;
-    if(!input.freeOnly&&env.ROUTING_SERVICE_TOKEN){
+    if(env.ROUTING_SERVICE_TOKEN){
+      // Saved browser provider preferences cannot override central policy.
+      input.freeOnly=false;
       rpc=(action,payload={},timeout)=>routingCall(env.ROUTING_SERVICE_TOKEN,action,'torbox',payload,timeout,fetchFn);
       try{route=await rpc('policy');if(!Array.isArray(route.order))throw Error();}
       catch{return res.status(503).json({error:'AI_UNAVAILABLE'});}
