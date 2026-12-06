@@ -91,3 +91,41 @@ test('switching viewers discards the conversation and its follow-up context',asy
  await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
  assert.deepEqual(requests[1].body.context,[]);
 });
+
+test('generic request asks an instant local question and clicking a choice makes exactly one AI call',async t=>{
+ const {page,requests}=await setup(t);
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Suggest hidden gems');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-choices button'));
+ assert.equal(requests.length,0);assert.match(await page.locator('#ai-answer').textContent(),/mood/);
+ await page.getByRole('button',{name:'Thriller',exact:true}).click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.equal(requests.length,1);assert.equal(requests[0].body.query,'Thriller');assert.equal(requests[0].body.context[0].query,'Suggest hidden gems');
+});
+test('exact description retrieves database synopsis, then subjective followup receives compact facts',async t=>{
+ const {page,requests}=await setup(t,{reply:()=>({...fake,kind:'answer',message:'It may be **unsettling**, given the premise.',titles:[],choices:[]})});
+ const meta={type:'movie',id:'tt5555555',name:'The End of Oak Street',year:'2026',description:'A mysterious event transforms a neighborhood.',cast:['Anne Hathaway'],genres:['Thriller'],runtime:'110 min',imdbRating:7.1,episodes:[]};
+ await page.route('**/api/discover/catalog?**',async route=>{if(route.request().url().includes('The+End+of+Oak+Street'))return route.fulfill({json:{metas:[meta]}});await route.continue();});
+ await page.route('**/api/discover/meta?**',async route=>{if(route.request().url().includes(meta.id))return route.fulfill({json:{meta}});await route.continue();});
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Describe The End of Oak Street');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.equal(requests.length,0);assert.match(await page.locator('#ai-answer').textContent(),/mysterious event/);assert.match(await page.locator('#ai-answer').textContent(),/Anne Hathaway/);
+ await page.locator('#ai-query').fill('Is that movie scary?');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-answer strong'));
+ assert.equal(requests.length,1);assert.equal(requests[0].body.facts[0].title,meta.name);assert.equal(requests[0].body.facts[0].overview,meta.description);
+ assert.equal(await page.locator('#ai-answer strong').textContent(),'unsettling');
+});
+test('model structured catalog filters return database titles with one inference, no fabricated title IDs',async t=>{
+ const {page,requests}=await setup(t,{reply:()=>({...fake,kind:'catalog',message:'Matching thrillers.',titles:[],choices:[],filters:{type:'movie',genre:'Thriller',fromYear:2020,toYear:2026,minRating:7,sort:'rating'}})});
+ const meta={type:'movie',id:'tt5555555',name:'Fixture Thriller',year:'2026',description:'Fixture.',genres:['Thriller'],imdbRating:8};
+ let queries=0;await page.route('**/api/discover/catalog?**',async route=>{if(route.request().url().includes('genre=Thriller')){queries++;return route.fulfill({json:{metas:[meta,{...meta,id:'tt6666666',name:'Wrong genre',genres:['Comedy']}]}})}await route.continue();});
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Thriller movies since 2020 rated 7 or higher');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.equal(requests.length,1);assert.equal(queries,1);assert.equal(await page.locator('#ai-grid .poster-card').count(),1);assert.match(await page.locator('#ai-status').textContent(),/1 catalog match/);
+});
+test('no exact catalog match is not reported as nonexistent and uses no AI',async t=>{
+ const {page,requests}=await setup(t);
+ await page.route('**/api/discover/catalog?**',async route=>{if(route.request().url().includes('Unlisted+Title'))return route.fulfill({json:{metas:[]}});await route.continue();});
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Describe Unlisted Title');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-answer').textContent.includes('does not mean'));
+ assert.equal(requests.length,0);assert.equal(await page.locator('#ai-grid .poster-card').count(),0);
+});
