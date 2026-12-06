@@ -27,8 +27,8 @@ test('AI search needs explicit submit but no code, shows only catalog matches an
   const {page,requests}=await setup(t);await page.locator('#search').fill('Fixture');await page.waitForTimeout(450);assert.equal(requests.length,0);
   await page.locator('#open-ai').click();assert.equal(await page.locator('#ai-access-code').isHidden(),true);await page.locator('#ai-query').fill('A show about a fixture');assert.equal(requests.length,0);
   await page.locator('#ai-submit').click();await page.locator('#ai-grid .poster-card').first().waitFor();assert.equal(await page.locator('#ai-grid .poster-card').count(),1);assert.match(await page.locator('#ai-status').textContent(),/1 verified title.*1 unverified/);
-  assert.equal(requests.length,1);assert.equal(requests[0].authorization,undefined);assert.equal(requests[0].body.freeOnly,true);assert.deepEqual(requests[0].body.preferences,[]);assert.deepEqual(requests[0].body.exclude,[]);
-  assert.match(await page.locator('#ai-usage').textContent(),/OpenRouter Free/);
+  assert.equal(requests.length,1);assert.equal(requests[0].authorization,undefined);assert.equal(requests[0].body.freeOnly,false);assert.deepEqual(requests[0].body.preferences,[]);assert.deepEqual(requests[0].body.exclude,[]);
+  assert.equal(await page.locator('#ai-usage').count(),0);assert.doesNotMatch(await page.locator('#ai-dialog').textContent(),/OpenRouter|1min|fallback|access code/i);
   await page.locator('#ai-grid .poster-card').first().click();await page.locator('#detail-title').filter({hasText:'Fixture Show'}).waitFor();assert.equal(await page.locator('#ai-dialog').evaluate(el=>el.open),false);
   await page.locator('#ai-similar').click();assert.match(await page.locator('#ai-query').inputValue(),/Fixture Show/);assert.equal(requests.length,1);assert.equal(await page.locator('#ai-access-code').isHidden(),true);
 });
@@ -39,7 +39,27 @@ test('close cancels pending AI and old responses cannot repopulate the dialog',a
   const {page,requests}=await setup(t,{delay:1200});await page.locator('#open-ai').click();await page.locator('#ai-query').fill('First');await page.locator('#ai-submit').click();await page.waitForFunction(()=>!document.querySelector('#ai-cancel').hidden);await page.locator('#close-ai').click();await page.waitForTimeout(1500);await page.locator('#open-ai').click();assert.equal(await page.locator('#ai-grid .poster-card').count(),0);assert.equal(await page.locator('#ai-submit').isEnabled(),true);assert.ok(requests.length<=1);
 });
 
-test('optional fallback code is remembered, and explicitly enabling free only suppresses it',async t=>{
- const {page,requests}=await setup(t);await page.locator('#open-ai').click();await page.locator('#ai-access-wrap summary').click();await page.locator('#ai-access-code').fill(token);await page.locator('#ai-query').fill('One');await page.locator('#ai-submit').click();await page.locator('#ai-grid .poster-card').first().waitFor();assert.equal(requests[0].authorization,'Bearer '+token);assert.equal(requests[0].body.freeOnly,false);assert.equal(await page.locator('#ai-access-wrap').isHidden(),true);
- await page.locator('#close-ai').click();await page.locator('#open-settings').click();await page.locator('#ai-free-only').check();await page.locator('#close-settings').click();await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Two');await page.locator('#ai-submit').click();await page.waitForFunction(()=>document.querySelector('#ai-grid .poster-card'));assert.equal(requests.length,2);assert.equal(requests[1].authorization,undefined);assert.equal(requests[1].body.freeOnly,true);
+test('obsolete stored credentials and provider preferences do not override managed search',async t=>{
+ const {page,requests}=await setup(t);
+ await page.evaluate(token=>{localStorage.setItem('torbox-ai-access-v1',token);localStorage.setItem('torbox-ai-preferences-v1',JSON.stringify({'viewer-1':{freeOnly:true,fallbackModel:'gpt-4.1-nano',count:4}}));},token);
+ await page.reload();await page.waitForSelector('#workspace:not([hidden])');
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('One');await page.locator('#ai-submit').click();await page.locator('#ai-grid .poster-card').first().waitFor();
+ assert.equal(requests[0].authorization,undefined);assert.equal(requests[0].body.freeOnly,false);assert.equal(requests[0].body.fallbackModel,undefined);assert.equal(requests[0].body.count,4);
+ assert.equal(await page.evaluate(()=>localStorage.getItem('torbox-ai-access-v1')),null);
+ assert.equal(await page.locator('#ai-access-wrap, #ai-free-only, #ai-fallback-model').count(),0);
+});
+test('answer and first verified card appear while another title is still being checked',async t=>{
+ const {page}=await setup(t);
+ let release;const pending=new Promise(r=>release=r);t.after(()=>release());
+ await page.route('**/api/discover/catalog?**',async route=>{
+  if(route.request().url().includes('Made+Up+Show')){await pending;try{await route.fulfill({json:{metas:[]}})}catch{};return;}
+  await route.continue();
+ });
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Something');await page.locator('#ai-submit').click();
+ await page.locator('#ai-grid .poster-card').first().waitFor();
+ assert.equal(await page.locator('#ai-answer').textContent(),'A match.');
+ assert.equal(await page.locator('#ai-submit').isDisabled(),true);
+ assert.equal(await page.locator('#ai-grid .poster-card').count(),1);
+ release();await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled);
+ assert.match(await page.locator('#ai-status').textContent(),/1 verified title.*1 unverified/);
 });
