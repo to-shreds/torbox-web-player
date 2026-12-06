@@ -63,11 +63,11 @@ class ProviderFailure extends Error {
 const modelId=v=>typeof v==='string'&&/^[a-zA-Z0-9_./:-]{1,160}$/.test(v)?v:'';
 const accountLimited=v=>typeof v==='string'&&/^openrouter_(?:free_tier|key_limit|credits|in_flight_budget)/.test(v);
 const failureReason=e=>e instanceof ProviderFailure?e.reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':e?.message==='INVALID_OUTPUT'?'INVALID_OUTPUT':'NETWORK_ERROR';
-export async function callProvider(provider,input,{env=process.env,fetchFn=fetch,timeoutMs,alternate=false,excludeModel='',managedOneMinModel=''}={}){
+export async function callProvider(provider,input,{env=process.env,fetchFn=fetch,timeoutMs,alternate=false,excludeModel='',managedOneMinModel='',managedFreeModel='auto',managedOneMinEffort='default'}={}){
   const free=provider==='openrouter';
   const secret=free?env.OPENROUTER_API_KEY:env.ONEMIN_API_KEY;
   if(!secret)throw new ProviderFailure('NOT_CONFIGURED');
-  const model=free?FREE_MODEL:(modelId(managedOneMinModel)||input.fallbackModel);
+  const model=free?(modelId(managedFreeModel)&&managedFreeModel.endsWith(':free')?managedFreeModel:FREE_MODEL):(modelId(managedOneMinModel)||input.fallbackModel);
   const body={model,messages:messages(input),stream:false,response_format:{type:'json_schema',json_schema:{name:'title_recommendations',strict:true,schema}}};
   if(free){
     body.max_tokens=Math.min(3200,1000+input.count*160);
@@ -80,7 +80,7 @@ export async function callProvider(provider,input,{env=process.env,fetchFn=fetch
       body.models=FREE_BACKUPS.filter(id=>id!==excludeModel);
       body.response_format={type:'json_object'};
     }
-  }else{body.max_completion_tokens=Math.min(2000,300+input.count*145);body.store=false;}
+  }else{body.max_completion_tokens=Math.min(2000,300+input.count*145);body.store=false;if(managedOneMinEffort!=='default')body.reasoning_effort=managedOneMinEffort;}
   let response,data;
   try{
     response=await fetchFn(free?OPENROUTER:ONEMIN,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Bearer '+secret,Accept:'application/json',...(free?{'HTTP-Referer':'https://to-shreds.github.io/torbox-web-player/','X-Title':'TorBox AI Discovery'}:{})},body:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs??(free?24000:22000))});
@@ -137,7 +137,7 @@ export async function discover(raw,options={}){
         }catch(error){throw new ProviderFailure(error.message==='refused'?'REFUSED':String(error.message).slice(0,55));}
         result={...parseSuggestions(direct.text,input.count),provider,model:direct.model,usage:direct.usage};
       }else result=await callProvider(provider,input,{...providerOptions,...extra});
-      attempts.push({provider,model:result.model,outcome:'success'});
+      attempts.push({provider,model:result.model,outcome:'success',usage:result.usage});
       logger({event:'ai_provider_attempt',provider,mode,outcome:'success',model:result.model,elapsedMs:Date.now()-started});
       return result;
     }catch(error){
@@ -157,7 +157,7 @@ export async function discover(raw,options={}){
         const result=await run(provider,provider==='openrouter'?'router':'paid_fallback',{timeoutMs:provider==='openrouter'?budgets[0]:budgets[2]});
         return provider==='openrouter'?result:{...result,fallback:true};
       }catch(error){latest=error;}
-      if(provider==='openrouter'&&!noFreeRetry.has(failureReason(latest))){
+      if(provider==='openrouter'&&(!providerOptions.managedFreeModel||providerOptions.managedFreeModel==='auto')&&!noFreeRetry.has(failureReason(latest))){
         try{return await run('openrouter','free_backup',{alternate:true,excludeModel:latest.model,timeoutMs:budgets[1]});}
         catch(error){latest=error;}
       }
@@ -215,7 +215,7 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     while(requests.length&&requests[0]<at-60000)requests.shift();
     if(requests.length>=12||inflight.size>=3){res.setHeader('Retry-After','15');return res.status(429).json({error:'AI_RATE_LIMITED'});}
     requests.push(at);
-    const task=discover(input,{env,fetchFn,logger,order:route.order,rpc,managedOneMinModel:rpc?route.oneMinModel:''});inflight.set(cacheKey,task);
+    const task=discover(input,{env,fetchFn,logger,order:route.order,rpc,managedOneMinModel:rpc?route.oneMinModel:'',managedFreeModel:rpc?route.freeModel:'auto',managedOneMinEffort:rpc?route.oneMinEffort:'default'});inflight.set(cacheKey,task);
     try{const result=await task;if(cache.size>=100)cache.delete(cache.keys().next().value);cache.set(cacheKey,{value:result,until:now()+600000});return res.status(200).json(result);}
     catch(error){return sendFailure(res,error);}
     finally{inflight.delete(cacheKey);}
