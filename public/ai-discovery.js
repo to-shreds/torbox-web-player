@@ -161,7 +161,17 @@ export function createAiDiscovery({api,canUse,viewer,posterCard,openTitle,histor
         const priorQuestions=context.filter(t=>t.kind==='clarify').length;
         input.allowClarify=priorQuestions<2&&!/\b(?:anything is fine|surprise me|no more questions|just recommend)\b/i.test(query);
         // Grounding is compact; trim the oldest intermediate context if necessary.
-        while(new TextEncoder().encode(JSON.stringify({...input,discoveryVersion:3,freeOnly:false,routingVersion:2})).length>17500&&input.context.length>2)input.context.splice(1,1);
+        const size=()=>new TextEncoder().encode(JSON.stringify({...input,discoveryVersion:3,freeOnly:false,routingVersion:2})).length;
+        while(size()>17500){
+          if(input.context.length>2){input.context.splice(1,1);continue;}
+          const fact=input.facts?.[0];if(fact?.overview.length>250){fact.overview=fact.overview.slice(0,Math.max(250,fact.overview.length-250));continue;}
+          const row=input.context.find(r=>r.titles.length);if(row){row.titles.pop();continue;}
+          if(input.preferences.length){input.preferences.pop();continue;}
+          if(input.exclude.length){input.exclude.pop();continue;}
+          const long=input.context.find(r=>r.message.length>320);if(long){long.message=long.message.slice(0,Math.max(320,long.message.length-200));continue;}
+          if(fact?.cast.length){fact.cast.pop();continue;}
+          if(size()>17500)throw new Error('AI context too large');
+        }
         result=await requestAi(input,{signal});
       }
       if(!current())return;
