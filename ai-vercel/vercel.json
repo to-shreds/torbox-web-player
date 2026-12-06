@@ -11,6 +11,9 @@
     },
     "api/openrouter.js": {
       "maxDuration": 24
+    },
+    "api/diagnostic.js": {
+      "maxDuration": 120
     }
   }
 }
