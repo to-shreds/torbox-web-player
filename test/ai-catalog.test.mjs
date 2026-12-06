@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {localClarification,factIntent,lookupFacts,catalogFact,localFactAnswer,normalizeFilters,catalogRecommendations} from '../public/ai-catalog.js';
+import {localClarification,localCatalogPlan,factIntent,lookupFacts,catalogFact,localFactAnswer,normalizeFilters,catalogRecommendations} from '../public/ai-catalog.js';
 const oak={id:'tt123456789',type:'movie',name:'The End of Oak Street',year:'2026',description:'A neighborhood encounters a cosmic mystery.',genres:['Sci-Fi','Thriller'],cast:['Anne Hathaway','Ewan McGregor'],runtime:'110 min',imdbRating:7.2};
 const remake={...oak,id:'tt1234567',year:'2002',type:'series'};
 for(const q of ['Hidden gems','Suggest some hidden gems','Find lesser-known hidden gems worth watching.','What should I watch tonight?','Recommend movies','Something good to watch'])test('local clarification: '+q,()=>{const r=localClarification(q);assert.equal(r.kind,'clarify');assert.ok(r.choices.includes('Anything is fine'));assert.deepEqual(r.titles,[])});
@@ -19,3 +19,14 @@ test('unavailable cast/rating/runtime never invented',()=>{for(const kind of ['c
 test('reject inverted years and unknown genres',()=>{assert.equal(normalizeFilters({type:'movie',genre:'Unknown'}),null);assert.equal(normalizeFilters({type:'movie',fromYear:2020,toYear:1990}),null)});
 test('structured catalog retrieval checks genre, type, year, score, exclusions, duplicates, and cap',async()=>{const other={...oak,id:'tt1111111',name:'Other',imdbRating:8.2};const out=await catalogRecommendations({type:'movie',genre:'Sci-Fi',fromYear:2020,toYear:2026,minRating:7,sort:'rating'},4,[],async p=>{assert.match(p,/type=movie/);assert.match(p,/genre=Sci-Fi/);assert.match(p,/feed=featured/);return {metas:[oak,other,other,remake,{...oak,id:'tt2222222',genres:['Drama']},{...oak,id:'tt3333333',year:'2019'},{...oak,id:'tt4444444',imdbRating:6.9}]} });assert.deepEqual(out.map(r=>r.meta.id),[other.id,oak.id]);const filtered=await catalogRecommendations({type:'movie',genre:'Sci-Fi'},4,[oak.name],async()=>({metas:[oak,other]}));assert.deepEqual(filtered.map(r=>r.meta.id),[other.id])});
 test('catalog errors fail without phantom suggestions',async()=>assert.deepEqual(await catalogRecommendations({type:'movie',genre:'Sci-Fi'},4,[],async()=>{throw Error('offline')}),[]));
+
+test('local filter plan handles precise type, genre, year range, score and sort',()=>{
+ const r=localCatalogPlan('Recommend science-fiction movies released from 2015 through 2022, with IMDb ratings at least 7/10. Sort by rating.');
+ assert.deepEqual(r.filters,{type:'movie',genre:'Sci-Fi',fromYear:2015,toYear:2022,minRating:7,sort:'rating'});
+ assert.deepEqual(localCatalogPlan('Thriller movies since 2020 rated 7 or higher').filters,{type:'movie',genre:'Thriller',fromYear:2020,toYear:0,minRating:7,sort:'popular'});
+ assert.equal(localCatalogPlan('Comedy').filters.genre,'Comedy');
+});
+test('local filters never discard hidden gems, plot, prior constraints or multiple genres',()=>{
+ for(const query of ['Underrated horror movies','Thriller movies about time travel','Horror and comedy movies','Sci-fi movies without violence','I would enjoy a well-reviewed thriller movie from the 2020s'])assert.equal(localCatalogPlan(query),null);
+ assert.equal(localCatalogPlan('Thriller',[{query:'Hidden gems'}]),null);
+});
