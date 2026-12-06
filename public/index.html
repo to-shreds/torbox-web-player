@@ -90,14 +90,17 @@
   </div>
 </div>
 <dialog id="ai-dialog" aria-labelledby="ai-title">
-<div class="dialog-bar"><h2 id="ai-title">Ask AI</h2><button type="button" id="close-ai" class="icon-button" aria-label="Close AI discovery">×</button></div>
-<p class="muted ai-intro">Describe a movie, name an actor, ask for recommendations, or refine your results.</p>
+<div class="dialog-bar"><h2 id="ai-title">Ask AI</h2><div class="dialog-actions"><button id="ai-new-chat" type="button" hidden>New search</button><button type="button" id="close-ai" class="icon-button" aria-label="Close AI discovery">×</button></div></div>
+<div id="ai-thread" class="ai-thread">
+<p id="ai-intro" class="muted ai-intro">Describe a movie, name an actor, or ask for recommendations. Reply to refine your search.</p>
+<div id="ai-transcript" aria-label="Previous conversation"></div>
+<section id="ai-current" class="ai-exchange" hidden><p id="ai-current-query" class="ai-user-message"></p><p id="ai-answer" class="ai-answer" aria-live="polite"></p><div id="ai-grid" class="poster-grid ai-grid"></div></section>
+</div>
 <form id="ai-form" class="ai-form">
-<label for="ai-query">What are you looking for?<textarea id="ai-query" rows="3" maxlength="1000" placeholder="Something like The Office, but with darker humor…"></textarea></label>
-<div class="ai-chips"><button type="button" data-ai-prompt="Surprise me with underrated movies and shows.">Surprise me</button><button type="button" data-ai-prompt="Find lesser-known hidden gems worth watching.">Hidden gems</button><button type="button" data-ai-prompt="Suggest what to watch based on recent titles from this device; exclude obvious repeats." data-ai-history="true">Based on recent viewing</button></div>
-<div class="ai-actions"><button id="ai-submit" class="primary" type="submit">Find titles</button><button id="ai-cancel" type="button" hidden>Cancel</button><button id="ai-new-chat" type="button">Start over</button></div>
+<label for="ai-query"><span id="ai-query-label">What are you looking for?</span><textarea id="ai-query" rows="2" maxlength="1000" placeholder="Something like The Office, but with darker humor…"></textarea></label>
+<div id="ai-chips" class="ai-chips"><button type="button" data-ai-prompt="Surprise me with underrated movies and shows.">Surprise me</button><button type="button" data-ai-prompt="Find lesser-known hidden gems worth watching.">Hidden gems</button><button type="button" data-ai-prompt="Suggest what to watch based on recent titles from this device; exclude obvious repeats." data-ai-history="true">Based on recent viewing</button></div>
+<div class="ai-actions"><button id="ai-submit" class="primary" type="submit">Find titles</button><button id="ai-cancel" type="button" hidden>Cancel</button><p id="ai-status" role="status" aria-live="polite"></p></div>
 </form>
-<p id="ai-status" role="status" aria-live="polite"></p><p id="ai-answer" class="ai-answer"></p><div id="ai-grid" class="poster-grid ai-grid"></div>
 </dialog>
 <dialog id="title-dialog"><div class="dialog-bar"><h2 id="detail-title"></h2><div class="dialog-actions"><button id="toggle-watchlist" class="text-button" type="button" hidden>Add to My list</button><button id="close-title" class="icon-button" aria-label="Close title">×</button></div></div><p id="detail-message" class="status compact-status" role="status"></p><div id="title-content"></div><div id="play-fallback"></div><div id="episode-area"></div><section id="title-similar" class="title-similar" aria-label="More like this" hidden></section></dialog>
 <dialog id="source-dialog"><div class="dialog-bar"><h2 id="source-title">Sources</h2><button id="close-source" class="icon-button" aria-label="Close sources">×</button></div><div id="source-options"></div></dialog>
