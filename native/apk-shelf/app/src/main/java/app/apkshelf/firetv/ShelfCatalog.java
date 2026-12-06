@@ -26,7 +26,7 @@ import java.util.Set;
 final class ShelfCatalog {
     static final class Item {
         final GitHubClient.ApkEntry apk;
-        final String packageId, label, version, signer, date, notes, target, checksum;
+        final String packageId, label, version, signer, date, notes, target, checksum, family, product;
         final long code;
         final int minSdk;
         final List<String> abis;
@@ -45,6 +45,8 @@ final class ShelfCatalog {
             this.date = m.optString("published", date);
             notes = m.optString("notes", "");
             target = m.optString("target", "any");
+            family = m.optString("family", "");
+            product = m.optString("product", "");
             minSdk = m.optInt("minSdk", 1);
             abis = new ArrayList<>();
             JSONArray values = m.optJSONArray("abis");
@@ -53,10 +55,10 @@ final class ShelfCatalog {
             archived = archive;
         }
         boolean known() { return !packageId.isEmpty() && code >= 0 && signer.matches("[a-f0-9]{64}(?:,[a-f0-9]{64})*"); }
-        String title() { return label + ("tv".equals(target) ? " (TV)" : "mobile".equals(target) ? " (Android)" : ""); }
+        String title() { return product.isEmpty() ? label + ("tv".equals(target) ? " (TV)" : "mobile".equals(target) ? " (Android)" : "") : product; }
         String dateLabel() { return date != null && date.matches("\\d{4}-\\d{2}-\\d{2}.*") ? date.substring(0,10) : "Date unavailable"; }
         String versionLabel() { return version.isEmpty() ? "Version unavailable" : "v" + version; }
-        String group() { return known() ? packageId + ":" + target : "unknown:" + apk.path; }
+        String group() { return known() ? (family.isEmpty() ? packageId + ":" + target : "product:" + family) : "unknown:" + apk.path; }
     }
     static final class Result {
         final List<Item> items;
@@ -126,7 +128,9 @@ final class ShelfCatalog {
     }
     static boolean television(Context c) {
         UiModeManager ui=(UiModeManager)c.getSystemService(Context.UI_MODE_SERVICE);
-        return ui!=null && ui.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION;
+        return (ui!=null && ui.getCurrentModeType()==Configuration.UI_MODE_TYPE_TELEVISION)
+                || c.getPackageManager().hasSystemFeature("android.software.leanback")
+                || c.getPackageManager().hasSystemFeature("android.hardware.type.television");
     }
     static String compatibility(Context c,Item i) {
         if("tv".equals(i.target) && !television(c)) return "TV version";

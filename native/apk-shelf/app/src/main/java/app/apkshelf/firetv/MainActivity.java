@@ -68,6 +68,8 @@ public final class MainActivity extends Activity {
     private final List<ShelfCatalog.Item> allItems = new ArrayList<>();
     private final List<ShelfCatalog.Item> updateQueue = new ArrayList<>();
     private int tab = 0, sort = 0;
+    private String archiveGroup = "";
+    private final java.util.Map<String,Integer> archiveCounts = new java.util.HashMap<>();
     private long lastRefresh = 0;
     private String query = "";
     private Button appsTab, updatesTab, archiveTab, sortButton, batchButton;
@@ -327,6 +329,7 @@ public final class MainActivity extends Activity {
     private void changeTab(int next) {
         if (busy || installerActive || batchActive) return;
         tab=next;
+        archiveGroup="";
         if(searchBox!=null) searchBox.setText("");
         renderEntries();
     }
@@ -335,26 +338,40 @@ public final class MainActivity extends Activity {
         if(adapter==null || countLabel==null || updatesTab==null) return;
         List<ShelfCatalog.Item> updates=ShelfCatalog.updates(this,allItems);
         entries.clear();
+        archiveCounts.clear();
+        java.util.Map<String,ShelfCatalog.Item> folders=new java.util.HashMap<>();
         List<ShelfCatalog.Item> source=tab==1?updates:allItems;
         String needle=query.trim().toLowerCase(Locale.ROOT);
         for(ShelfCatalog.Item i:source) {
             if(tab==0 && i.archived || tab==2 && !i.archived) continue;
             if(!needle.isEmpty() && !(i.title()+" "+i.apk.name+" "+i.packageId).toLowerCase(Locale.ROOT).contains(needle)) continue;
+            if(tab==2) {
+                String group=i.group();
+                if(!archiveGroup.isEmpty() && !archiveGroup.equals(group)) continue;
+                if(archiveGroup.isEmpty()) {
+                    Integer count=archiveCounts.get(group);
+                    archiveCounts.put(group,count==null?1:count+1);
+                    ShelfCatalog.Item previous=folders.get(group);
+                    if(previous==null || ShelfCatalog.newer(i,previous)>0) folders.put(group,i);
+                    continue;
+                }
+            }
             entries.add(i);
         }
+        if(tab==2 && archiveGroup.isEmpty()) entries.addAll(folders.values());
         Comparator<ShelfCatalog.Item> name=(a,b)->a.title().compareToIgnoreCase(b.title());
         if(sort==1) Collections.sort(entries,(a,b)->{int v=b.date.compareTo(a.date);return v==0?name.compare(a,b):v;});
         else if(sort==2) Collections.sort(entries,(a,b)->{int v=Boolean.compare(!"Update".equals(ShelfCatalog.action(this,a)),!"Update".equals(ShelfCatalog.action(this,b)));return v==0?name.compare(a,b):v;});
         else Collections.sort(entries,(a,b)->{int v=name.compare(a,b);return v==0?ShelfCatalog.newer(b,a):v;});
         appsTab.setText("Apps");
         updatesTab.setText("Updates ("+updates.size()+")");
-        archiveTab.setText("Archive");
+        archiveTab.setText(tab==2 && !archiveGroup.isEmpty()?"Archive / Back":"Archive");
         appsTab.setSelected(tab==0);
         updatesTab.setSelected(tab==1);
         archiveTab.setSelected(tab==2);
         sortButton.setText(sort==0?"A–Z":sort==1?"Newest":"Updates first");
         batchButton.setVisibility(tab==1 && !updates.isEmpty()?View.VISIBLE:View.GONE);
-        countLabel.setText(entries.size()+(entries.size()==1?" app":" apps"));
+        countLabel.setText(tab==2?(archiveGroup.isEmpty()?entries.size()+" archived apps":entries.size()+" older versions"):entries.size()+(entries.size()==1?" app":" apps"));
         emptyLabel.setText(tab==1?"All apps are up to date.":tab==2?"No archived versions.":"No matching apps.");
         adapter.notifyDataSetChanged();
     }
@@ -383,6 +400,14 @@ public final class MainActivity extends Activity {
     }
 
     private void select(ShelfCatalog.Item item) {
+        if(tab==2 && archiveGroup.isEmpty()) {
+            archiveGroup=item.group();
+            searchBox.setText("");
+            renderEntries();
+            list.setSelection(0);
+            list.requestFocus();
+            return;
+        }
         String action=ShelfCatalog.action(this,item);
         String compatible=ShelfCatalog.compatibility(this,item);
         String message=item.versionLabel()+"  |  Published: "+item.dateLabel()+"\n"+ShelfCatalog.installedLabel(this,item)
@@ -759,6 +784,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onBackPressed() {
         if (busy) cancelOperation("Cancelled.");
+        else if(tab==2 && !archiveGroup.isEmpty()) changeTab(2);
         else if(tab!=0) changeTab(0);
         else super.onBackPressed();
     }
@@ -858,8 +884,14 @@ public final class MainActivity extends Activity {
             }
             ShelfCatalog.Item entry = getItem(position);
             String action=ShelfCatalog.action(MainActivity.this,entry);
-            filename.setText(entry.title()+"   |   "+action);
-            detail.setText(entry.versionLabel()+"  •  "+entry.dateLabel()+"  •  "+ShelfCatalog.installedLabel(MainActivity.this,entry));
+            if(tab==2 && archiveGroup.isEmpty()) {
+                Integer count=archiveCounts.get(entry.group());
+                filename.setText(entry.title()+"  /  Archive");
+                detail.setText((count==null?0:count)+" older version(s)");
+            } else {
+                filename.setText(entry.title()+"   |   "+action);
+                detail.setText(entry.versionLabel()+"  •  "+entry.dateLabel()+"  •  "+ShelfCatalog.installedLabel(MainActivity.this,entry));
+            }
             return row;
         }
     }

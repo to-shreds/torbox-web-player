@@ -29,7 +29,8 @@ public final class UpdateCheckService extends JobService {
         for(JobInfo existing:scheduler.getAllPendingJobs()) if(existing.getId()==JOB) return;
         JobInfo job=new JobInfo.Builder(JOB,new ComponentName(c,UpdateCheckService.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(6L*60*60*1000).setPersisted(true).build();
-        scheduler.schedule(job);
+        try { scheduler.schedule(job); }
+        catch(RuntimeException e) { android.util.Log.w("APK Shelf","Background scheduling unavailable",e); }
     }
     @Override public boolean onStartJob(JobParameters params) {
         final GitHubClient.Cancellation signal=new GitHubClient.Cancellation();
