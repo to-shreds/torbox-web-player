@@ -244,3 +244,5 @@ main{max-width:1160px;padding:1rem clamp(.8rem,3vw,2rem) 3rem}.workspace-bar{dis
 #ai-chips[hidden],#ai-intro[hidden],#ai-current[hidden],#ai-new-chat[hidden]{display:none!important}
 @media(max-width:620px){#ai-dialog[open]{max-height:96dvh}.ai-thread{padding-right:.1rem}}
 @media(max-height:450px){#ai-dialog[open]{max-height:100dvh;gap:.2rem;padding:.35rem}.ai-form textarea{min-height:42px!important}.ai-chips button{min-height:30px}.ai-actions button{min-height:34px}#ai-form{gap:.2rem}}
+
+#ai-choices:empty{display:none}#ai-choices{margin:.4rem 0 .65rem}#ai-choices button{white-space:normal;text-align:left}#ai-answer,.ai-exchange .ai-answer{white-space:pre-wrap;overflow-wrap:anywhere}

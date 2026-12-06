@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-const BUILD='release-1.2.28-ai-conversation.1';
+const BUILD='release-1.2.29-grounded-discovery.1';
 const EXISTING_MODULE_BUILD='release-1.2.16-details.1';
 const STATIC_BUILD='release-1.2.8-party.1';
 
@@ -38,9 +38,9 @@ test('opening screen reports live startup stages and elapsed time',async()=>{
 });
 
 test('startup module graph is cache-busted consistently',async()=>{
-  for(const file of ['app.js','discover.js','title-details.js','history.js','playback-errors.js','source-client.js']){
+  for(const file of ['app.js','discover.js','ai-discovery.js','title-details.js','history.js','playback-errors.js','source-client.js']){
     const js=await readFile(new URL(`../public/${file}`,import.meta.url),'utf8');
-    for(const match of js.matchAll(/from '(\.\/[^']+\.js)(\?[^']*)?';/g))assert.equal(match[2],`?v=${['./discover.js','./ai-discovery.js','./settings.js','./history.js','./playback-lifecycle.js'].includes(match[1])?BUILD:['./trakt.js','./playback-lifecycle.js','./title-details.js','./title-ratings.js','./wikidata-ratings.js'].includes(match[1])?EXISTING_MODULE_BUILD:STATIC_BUILD}`,`${file}: ${match[1]}`);
+    for(const match of js.matchAll(/from '(\.\/[^']+\.js)(\?[^']*)?';/g))assert.equal(match[2],`?v=${['./discover.js','./ai-discovery.js','./ai-catalog.js','./settings.js','./history.js','./playback-lifecycle.js'].includes(match[1])?BUILD:['./trakt.js','./playback-lifecycle.js','./title-details.js','./title-ratings.js','./wikidata-ratings.js'].includes(match[1])?EXISTING_MODULE_BUILD:STATIC_BUILD}`,`${file}: ${match[1]}`);
   }
 });
 
@@ -52,5 +52,5 @@ test('service worker bypasses HTTP cache for shell refresh and contains the reco
   assert.ok(sw.includes("'torbox-player:'+self.registration.scope"));assert.ok(sw.includes(`'${BUILD}'`));
   assert.ok(sw.includes("cache:'no-store'"));
   assert.ok(sw.includes('boot.js?v=${BUILD}'));assert.ok(sw.includes('ai-discovery.js?v=${BUILD}'));
-  assert.ok(server.includes("['/boot.js'"));assert.ok(server.includes("['/ai-discovery.js'"));
+  assert.ok(server.includes("['/boot.js'"));assert.ok(server.includes("['/ai-discovery.js'"));assert.ok(server.includes("['/ai-catalog.js'"));assert.ok(sw.includes('ai-catalog.js?v=${BUILD}'));
 });
