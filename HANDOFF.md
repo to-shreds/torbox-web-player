@@ -1,3 +1,15 @@
+## Ask AI: code-free managed routing and progressive results (2026-12-06)
+
+Backend LIVE; frontend merged and awaiting automatic Pages publication. User authorized removal of the fallback code and provider clutter because Project Manager controls routing. All allowed-origin app searches now read central policy without an AI access code; central model choice, provider order, pause, revision-aware cache, reporting, and existing spending enforcement apply. Legacy browser free-only/model preferences cannot override configured central policy. Service credentials remain server-side; origin validation and existing request limits remain. Without central routing configuration the legacy public free-only boundary remains.
+
+Frontend build `release-1.2.27-ai-progress.1` displays the answer immediately after the AI response and inserts each verified card while remaining catalog checks continue, preserving recommendation order, duplicate suppression, identity validation, cancellation, viewer boundaries, and Kid Mode. Removed access-code UI, local provider/model controls, and provider/token/cost footer; obsolete stored codes are removed. Playback code changes are version references only.
+
+Source candidate `e0c05e24a584d3714f9fb67bbe07457605ea506c`, merge `453d87f676441f4a953fa0f07835fb1afcbeaafb`, PR #36. Merge tree matches tested candidate. Rollback branch `archive/web-before-ai-progress-2026-12-06` retains `8017c967de5bad069296b827be0f90451e5910cd`. Backend deployment `dpl_2Nujq9PxwrLJFp81yTmMT9X55pP7` READY with production aliases; prior `dpl_4jy9LqK6jV9dzDpSvzY11gn1J4T2` retained.
+
+Verification: local syntax and 796 Node tests passed (6 optional skips). Full release workflow 47617549370 passed the same Node suite and all 198 browser tests (4 Trakt, 14 party, 20 audio, 160 core), including progressive results, cancellation, and old-credential migration. Vercel build passed 23 backend tests. Its old free-only smoke label marked one successful 1min fallback as FAILED; all three normal requests returned validated results and the explicit free backup succeeded. One upstream response truncated, its backup timed out, and managed fallback succeeded, so variable free-model latency remains. Independent no-authorization production POST returned correct Toy Story in 6.51 seconds; CORS preflight 204, rejected origin 403, and invalid query 400 verified. This single one-title sample is not a performance guarantee. Production Pages run 47618299376 is still checking before deploy. Next: verify Pages publication and live root plus /key/ assets, then finalize status. No APK, Render mirror, Project Manager policy setting, or downloadable artifact changes.
+
+---
+
 # OpenRouter production key rotation (2026-12-05)
 
 ## Unified AI controls and live verification (2026-12-06 UTC)
