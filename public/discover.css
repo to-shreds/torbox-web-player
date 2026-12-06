@@ -227,3 +227,20 @@ main{max-width:1160px;padding:1rem clamp(.8rem,3vw,2rem) 3rem}.workspace-bar{dis
 /* Episode control remains within the app fullscreen shell. */
 .episode-skip-button{position:absolute;z-index:17;right:max(.75rem,env(safe-area-inset-right));bottom:max(3.4rem,calc(env(safe-area-inset-bottom) + 3rem));min-height:44px;padding:.55rem .9rem;background:rgb(10 16 24/.93);border:1px solid rgb(255 255 255/.65);border-radius:8px;color:white;font-size:.88rem;font-weight:700;box-shadow:0 3px 12px rgb(0 0 0/.6)}
 .episode-skip-button:hover,.episode-skip-button:focus-visible{background:#263b4b}
+
+/* The conversation scrolls independently; the reply composer stays reachable. */
+#ai-dialog[open]{display:flex;flex-direction:column;gap:.55rem;overflow:hidden;max-height:92dvh}
+#ai-dialog .dialog-bar{position:static;flex:none;margin:0;padding-bottom:.25rem}
+#ai-dialog .dialog-actions{display:flex;align-items:center;gap:.4rem}
+#ai-new-chat{font-size:.8rem;white-space:nowrap;min-height:36px}
+.ai-thread{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1 1 auto;scrollbar-width:thin}
+.ai-exchange{padding:.35rem 0 .65rem;border-bottom:1px solid #34455b;margin-bottom:.45rem}
+.ai-user-message{background:#20384b;border-radius:.75rem .75rem .15rem .75rem;width:fit-content;max-width:90%;margin:.35rem 0 .45rem auto;padding:.45rem .65rem;font-size:.84rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-exchange .ai-answer{margin:.45rem 0;overflow-wrap:anywhere;white-space:pre-wrap}
+.ai-exchange details summary{font-size:.8rem;color:#aebdcd;cursor:pointer;padding:.35rem 0}
+#ai-form{flex:none;gap:.35rem;padding-top:.4rem;border-top:1px solid #34455b}
+#ai-form textarea{min-height:54px;max-height:20dvh;padding:.5rem;resize:none}
+#ai-status{margin:0;flex:1 1 125px;min-height:0;overflow-wrap:anywhere}
+#ai-chips[hidden],#ai-intro[hidden],#ai-current[hidden],#ai-new-chat[hidden]{display:none!important}
+@media(max-width:620px){#ai-dialog[open]{max-height:96dvh}.ai-thread{padding-right:.1rem}}
+@media(max-height:450px){#ai-dialog[open]{max-height:100dvh;gap:.2rem;padding:.35rem}.ai-form textarea{min-height:42px!important}.ai-chips button{min-height:30px}.ai-actions button{min-height:34px}#ai-form{gap:.2rem}}
