@@ -48,7 +48,14 @@ export function buildAiInput(query,prefs,context=[],recent=[],watchlist=[]){
   const turns=Array.isArray(context)?context:[],selected=turns.length>6?[turns[0],...turns.slice(-5)]:turns;
   const input={query:clean(query,1000),count:p.count,context:selected.map(row=>({query:clean(row?.query,1000),message:clean(row?.message,320),titles:(Array.isArray(row?.titles)?row.titles:[]).slice(0,12).map(v=>clean(v,130)).filter(Boolean)})).filter(r=>r.query),preferences:unique([...(p.includeWatchlist?watch.map(r=>'Saved: '+titleLabel(r)):[]),...(p.includeHistory?history.map(r=>'Recently watched: '+titleLabel(r)):[])]).map(v=>clean(v,140)),exclude:p.excludeWatched?unique(history.filter(r=>r.completed).map(titleLabel)).map(v=>clean(v,140)):[]};
   // Keep the initial request and recent answers within the existing 18k API limit.
-  while(JSON.stringify(input).length>17500&&input.context.length){if(input.context.length>2)input.context.splice(1,1);else if(input.context.some(r=>r.titles.length))input.context.find(r=>r.titles.length).titles.pop();else input.context.shift();}
+  while(JSON.stringify(input).length>17500){
+    if(input.context.length>2){input.context.splice(1,1);continue;}
+    const row=input.context.find(r=>r.titles.length);if(row){row.titles.pop();continue;}
+    const long=input.context.find(r=>r.query.length>300);if(long){long.query=long.query.slice(0,Math.max(300,long.query.length-200));continue;}
+    if(input.preferences.length){input.preferences.pop();continue;}
+    if(input.exclude.length){input.exclude.pop();continue;}
+    break;
+  }
   return input;
 }
 const ERRORS={AI_PAUSED:'AI search is currently paused.',AI_ACCESS_REQUIRED:'AI search is temporarily unavailable.',AI_RATE_LIMITED:'Too many AI requests. Wait a moment and try again.',FREE_UNAVAILABLE:'AI search is temporarily unavailable. Try again shortly.',FREE_COST_GUARD:'AI search could not finish. Try again.',AI_UNAVAILABLE:'AI search is temporarily unavailable. Normal search still works.',INVALID_REQUEST:'Enter a movie or TV question.'};
