@@ -7,7 +7,7 @@ const token='test-token-123456789012345678901234567890';
 const fake={provider:'openrouter',model:'test-free',message:'A match.',titles:[{title:'Fixture Show',year:2024,type:'series',reason:'Matches the request.',imdbId:'tt1234567'},{title:'Made Up Show',year:2022,type:'series',reason:'Unverified',imdbId:'tt1234567'}],usage:{costUsd:0}};
 before(async()=>{browser=await chromium.launch({headless:true,...(process.env.CHROME_EXECUTABLE?{executablePath:process.env.CHROME_EXECUTABLE}:{}),args:['--no-sandbox']});fixture=await startFixture(4212)});
 after(async()=>{await browser?.close();await fixture?.close()});
-async function setup(t,{kid=false,delay=0}={}){
+async function setup(t,{kid=false,delay=0,reply=null}={}){
   const context=await browser.newContext({viewport:{width:412,height:915},isMobile:true,hasTouch:true,serviceWorkers:'block'}),page=await context.newPage(),requests=[],errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.addInitScript(({session,kid})=>{sessionStorage.setItem('torbox-web-session',session);if(kid)localStorage.setItem('torbox-parental-controls-v1',JSON.stringify({viewers:{'viewer-1':{enabled:true}}}));},{session:fixture.session(),kid});
@@ -17,7 +17,7 @@ async function setup(t,{kid=false,delay=0}={}){
     if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
     requests.push({body:route.request().postDataJSON(),authorization:route.request().headers().authorization});
     if(delay)await new Promise(r=>setTimeout(r,delay));
-    try{await route.fulfill({status:200,headers,contentType:'application/json',body:JSON.stringify(fake)})}catch{}
+    try{await route.fulfill({status:200,headers,contentType:'application/json',body:JSON.stringify(reply?reply(requests.at(-1).body,requests.length):fake)})}catch{}
   });
   await page.goto(fixture.origin);await page.waitForSelector('#workspace:not([hidden])');await page.locator('#catalog-grid .poster-card').first().waitFor();
   t.after(async()=>{await context.close();assert.deepEqual(errors,[]);assert.equal(fixture.control.playbackCalls,0);assert.equal(fixture.control.creates,0)});
@@ -62,4 +62,32 @@ test('answer and first verified card appear while another title is still being c
  assert.equal(await page.locator('#ai-grid .poster-card').count(),1);
  release();await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled);
  assert.match(await page.locator('#ai-status').textContent(),/1 verified title.*1 unverified/);
+});
+
+test('clarification can be answered, history persists through details, and new search clears context',async t=>{
+ const {page,requests}=await setup(t,{reply:(_body,n)=>n===1?{...fake,message:'American or British?',titles:[]}:fake});
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Workplace comedy');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>document.querySelector('#ai-answer').textContent==='American or British?'&&!document.querySelector('#ai-submit').disabled);
+ assert.equal(await page.locator('#ai-submit').textContent(),'Send');assert.equal(await page.locator('#ai-new-chat').isVisible(),true);
+ await page.locator('#ai-query').fill('British');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.deepEqual(requests[1].body.context,[{query:'Workplace comedy',message:'American or British?',titles:[]}]);
+ assert.match(await page.locator('#ai-transcript').textContent(),/Workplace comedy.*American or British/);
+ await page.locator('#ai-grid .poster-card').first().click();await page.locator('#detail-title').filter({hasText:'Fixture Show'}).waitFor();
+ await page.locator('#close-title').click();await page.locator('#open-ai').click();
+ assert.equal(await page.locator('#ai-answer').textContent(),'A match.');
+ await page.locator('#ai-new-chat').click();assert.equal(await page.locator('#ai-transcript').textContent(),'');assert.equal(await page.locator('#ai-grid .poster-card').count(),0);
+ await page.locator('#ai-query').fill('A different search');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.deepEqual(requests[2].body.context,[]);
+});
+test('switching viewers discards the conversation and its follow-up context',async t=>{
+ const {page,requests}=await setup(t);
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Viewer one');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ await page.locator('#close-ai').click();await page.locator('#viewer').selectOption('viewer-2');
+ await page.locator('#open-ai').click();assert.equal(await page.locator('#ai-transcript').textContent(),'');assert.equal(await page.locator('#ai-grid .poster-card').count(),0);
+ await page.locator('#ai-query').fill('Viewer two');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.deepEqual(requests[1].body.context,[]);
 });

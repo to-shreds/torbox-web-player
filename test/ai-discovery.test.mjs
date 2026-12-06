@@ -47,3 +47,17 @@ test('verified results arrive before a slower lookup and cancellation suppresses
   await new Promise(r=>setImmediate(r));assert.deepEqual(seen,[[us.id,1]]);
   controller.abort();release();await task;assert.deepEqual(seen,[[us.id,1]]);
 });
+
+test('conversation includes prior clarification, initial request and recent turns, and respects request bounds',()=>{
+ const turns=Array.from({length:9},(_,i)=>({query:'Query '+i,message:'Question '+i+'?',titles:['Title '+i]}));
+ const result=buildAiInput('British, please',{},turns);
+ assert.deepEqual(result.context.map(r=>r.query),['Query 0','Query 4','Query 5','Query 6','Query 7','Query 8']);
+ assert.equal(result.context.at(-1).message,'Question 8?');
+ assert.deepEqual(result.context.at(-1).titles,['Title 8']);
+ assert.deepEqual(buildAiInput('New',{},[]).context,[]);
+ const heavy=turns.map((r,i)=>({query:'q'+i+'\\'.repeat(1000),message:'"'.repeat(320),titles:Array(12).fill('\\'.repeat(130))}));
+ const history=Array.from({length:20},(_,i)=>({title:i+'\\'.repeat(130),completed:true}));
+ const big=buildAiInput('"'.repeat(1000),{includeHistory:true,excludeWatched:true},heavy,history);
+ assert.ok(JSON.stringify({...big,freeOnly:false,routingVersion:2}).length<=18000);
+ assert.equal(big.context[0].query.slice(0,2),'q0');
+});
