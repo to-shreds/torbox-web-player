@@ -115,3 +115,17 @@ test('a forged anonymous routing opt-in stays free and a private policy can use 
  assert.equal(privateResult.data.provider,'openai');
  assert.deepEqual(events,['policy','free','openai','report']);
 });
+
+test('authenticated TorBox uses the centrally selected 1min model and preserves strict output validation',async()=>{
+ const access=env.AI_ACCESS_TOKEN;
+ const configured={...env,ROUTING_SERVICE_TOKEN:'fixture'};
+ const events=[];
+ const h=createHandler({env:configured,logger:()=>{},fetchFn:async(url,opts)=>{
+ const body=JSON.parse(opts.body);
+ if(url.endsWith('/api/routing')){events.push(body.action);if(body.action==='policy')return Response.json({revision:9,order:['openrouter','1min'],oneMinModel:'gpt-6-luna'});return Response.json({ok:true});}
+ if(url===OPENROUTER){events.push('free');return Response.json({error:{code:429,metadata:{limit_source:'openrouter_free_tier_daily'}}},{status:429});}
+ events.push('1min');assert.equal(body.model,'gpt-6-luna');assert.equal(body.response_format.json_schema.strict,true);return good('gpt-6-luna');
+ }});
+ const res=mockRes();await h(req('managed model',{body:{query:'managed model',routingVersion:1,freeOnly:false,fallbackModel:'gpt-4.1-nano'}}),res);
+ assert.equal(res.statusCode,200);assert.equal(res.data.model,'gpt-6-luna');assert.deepEqual(events,['policy','free','1min','report']);
+});
