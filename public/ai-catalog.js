@@ -104,6 +104,39 @@ export function normalizeFilters(raw){
   if((raw.genre&&!genre)||(raw.fromYear&&!fromYear)||(raw.toYear&&!toYear)||(fromYear&&toYear&&fromYear>toYear))return null;
   return {type,genre,fromYear,toYear,minRating,sort:['rating','recent','popular'].includes(raw.sort)?raw.sort:'popular'};
 }
+// High-precision local parsing for straightforward filter-only discovery.
+// Unrecognized or subjective constraints stay with the conversational model.
+export function localCatalogPlan(query,context=[]){
+  if(context.length)return null;
+  let q=clean(query,1000).toLowerCase().replace(/[?!,;:]/g,' ').replace(/\.(?=\s|$)/g,' ').replace(/\s+/g,' ').trim();
+  const f={type:'both',genre:'',fromYear:0,toYear:0,minRating:0,sort:'popular'};
+  const take=(re,fn)=>{const m=q.match(re);if(!m)return false;fn?.(m);q=q.replace(re,' ').replace(/\s+/g,' ').trim();return true;};
+  let type='';
+  if(take(/\b(?:movies|films)\s+(?:and|or)\s+(?:tv\s+)?(?:shows|series)\b/))type='both';
+  else if(take(/\b(?:movies|films)\b/))type='movie';
+  else if(take(/\b(?:tv\s+shows|television\s+shows|shows|tv\s+series|series)\b/))type='series';
+  f.type=type||'both';
+  const genreAliases=[['Sci-Fi',/\b(?:sci[\s-]?fi|science[\s-]fiction)\b/],...GENRES.filter(g=>g!=='Sci-Fi').map(g=>[g,new RegExp('\\b'+g.toLowerCase()+'s?\\b')])];
+  for(const [g,re] of genreAliases)if(take(re)){if(f.genre)return null;f.genre=g;}
+  const yr='((?:18|19|20)\\d{2})';
+  if(!take(new RegExp('\\b(?:from|between) '+yr+'\\s*(?:through|to|and|[-–])\\s*'+yr+'\\b'),m=>{f.fromYear=Number(m[1]);f.toYear=Number(m[2]);})){
+    take(new RegExp('\\b(?:since|from|on or after) '+yr+'\\b'),m=>{f.fromYear=Number(m[1]);});
+    take(new RegExp('\\bafter '+yr+'\\b'),m=>{f.fromYear=Number(m[1])+1;});
+    take(new RegExp('\\b(?:through|until|on or before) '+yr+'\\b'),m=>{f.toYear=Number(m[1]);});
+    take(new RegExp('\\bbefore '+yr+'\\b'),m=>{f.toYear=Number(m[1])-1;});
+    if(!f.fromYear&&!f.toYear)take(new RegExp('\\bin '+yr+'\\b'),m=>{f.fromYear=f.toYear=Number(m[1]);});
+  }
+  take(/\b(?:imdb\s+)?(?:ratings?\s+)?(?:at least|minimum(?: of)?|rated)\s+(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?:\s*(?:or higher|or above|and above|\+))?\b/,m=>{f.minRating=Number(m[1]);});
+  if(!f.minRating)take(/\b(?:imdb\s+)?(?:ratings?\s+)?(\d+(?:\.\d+)?)(?:\s*\/\s*10)?\s+(?:or higher|or above|and above)\b/,m=>{f.minRating=Number(m[1]);});
+  if(take(/\b(?:sort(?:ed)?|order(?:ed)?)\s+by\s+(?:imdb\s+)?rating\b|\b(?:highest rated|top rated|best rated)\b/))f.sort='rating';
+  else if(take(/\b(?:sort(?:ed)?|order(?:ed)?)\s+by\s+(?:release date|year|recency)\b|\b(?:newest|most recent)\b/))f.sort='recent';
+  else take(/\b(?:sort(?:ed)?|order(?:ed)?)\s+by\s+popularity\b/);
+  // Require an actual filter and reject all other meaningful language.
+  if(!f.genre&&!f.fromYear&&!f.toYear&&!f.minRating&&f.sort==='popular')return null;
+  q=q.replace(/\b(?:please|recommend|suggest|find|show|give|me|some|a|few|the|with|released|release|that|are|were|have|has|and|movies|films|shows|series|tv|use|structured|catalog|action)\b/g,' ').replace(/\s+/g,' ').trim();
+  if(q||!normalizeFilters(f))return null;
+  return {kind:'catalog',message:'Here are matching titles from the movie and TV catalog.',choices:[],titles:[],filters:f};
+}
 export async function catalogRecommendations(raw,count,exclude,api,signal){
   const f=normalizeFilters(raw);if(!f)return [];
   const types=f.type==='both'?['movie','series']:[f.type];
