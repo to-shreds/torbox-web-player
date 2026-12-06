@@ -2,12 +2,13 @@ import { authorized, FREE_MODEL, OPENROUTER } from '../lib/discover.mjs';
 
 const roles = ['system', 'user'];
 function requestBody(value){
-  const { messages, maxTokens, childSafe, temperature } = value;
+  const { messages, maxTokens, childSafe, temperature, model } = value;
+  if(model!==undefined&&!(typeof model==='string'&&/^[a-zA-Z0-9_.:/-]{1,160}$/.test(model)&&model.endsWith(':free')))return null;
   if(!Array.isArray(messages)||messages.length!==2||!messages.every((message,i)=>
     message?.role===roles[i]&&typeof message.content==='string')||
     !Number.isInteger(maxTokens)||maxTokens<1||maxTokens>3200||
     Buffer.byteLength(JSON.stringify(messages))>220000)return null;
-  return {model:FREE_MODEL,messages:messages.map(({role,content})=>({role,content})),max_tokens:maxTokens,stream:false,
+  return {model:model??FREE_MODEL,messages:messages.map(({role,content})=>({role,content})),max_tokens:maxTokens,stream:false,
     temperature:Number.isFinite(temperature)&&temperature>=0&&temperature<=1?temperature:.1,
     provider:{max_price:{prompt:0,completion:0},...(childSafe===true?{allow_fallbacks:false,data_collection:'deny',zdr:true}:{})}};
 }
