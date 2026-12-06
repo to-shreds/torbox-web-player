@@ -63,11 +63,11 @@ class ProviderFailure extends Error {
 const modelId=v=>typeof v==='string'&&/^[a-zA-Z0-9_./:-]{1,160}$/.test(v)?v:'';
 const accountLimited=v=>typeof v==='string'&&/^openrouter_(?:free_tier|key_limit|credits|in_flight_budget)/.test(v);
 const failureReason=e=>e instanceof ProviderFailure?e.reason:e?.name==='TimeoutError'||e?.name==='AbortError'?'TIMEOUT':e?.message==='INVALID_OUTPUT'?'INVALID_OUTPUT':'NETWORK_ERROR';
-export async function callProvider(provider,input,{env=process.env,fetchFn=fetch,timeoutMs,alternate=false,excludeModel=''}={}){
+export async function callProvider(provider,input,{env=process.env,fetchFn=fetch,timeoutMs,alternate=false,excludeModel='',managedOneMinModel=''}={}){
   const free=provider==='openrouter';
   const secret=free?env.OPENROUTER_API_KEY:env.ONEMIN_API_KEY;
   if(!secret)throw new ProviderFailure('NOT_CONFIGURED');
-  const model=free?FREE_MODEL:input.fallbackModel;
+  const model=free?FREE_MODEL:(modelId(managedOneMinModel)||input.fallbackModel);
   const body={model,messages:messages(input),stream:false,response_format:{type:'json_schema',json_schema:{name:'title_recommendations',strict:true,schema}}};
   if(free){
     body.max_tokens=Math.min(3200,1000+input.count*160);
@@ -215,7 +215,7 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     while(requests.length&&requests[0]<at-60000)requests.shift();
     if(requests.length>=12||inflight.size>=3){res.setHeader('Retry-After','15');return res.status(429).json({error:'AI_RATE_LIMITED'});}
     requests.push(at);
-    const task=discover(input,{env,fetchFn,logger,order:route.order,rpc});inflight.set(cacheKey,task);
+    const task=discover(input,{env,fetchFn,logger,order:route.order,rpc,managedOneMinModel:rpc?route.oneMinModel:''});inflight.set(cacheKey,task);
     try{const result=await task;if(cache.size>=100)cache.delete(cache.keys().next().value);cache.set(cacheKey,{value:result,until:now()+600000});return res.status(200).json(result);}
     catch(error){return sendFailure(res,error);}
     finally{inflight.delete(cacheKey);}
