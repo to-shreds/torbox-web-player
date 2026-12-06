@@ -118,7 +118,7 @@ test('model structured catalog filters return database titles with one inference
  const {page,requests}=await setup(t,{reply:()=>({...fake,kind:'catalog',message:'Matching thrillers.',titles:[],choices:[],filters:{type:'movie',genre:'Thriller',fromYear:2020,toYear:2026,minRating:7,sort:'rating'}})});
  const meta={type:'movie',id:'tt5555555',name:'Fixture Thriller',year:'2026',description:'Fixture.',genres:['Thriller'],imdbRating:8};
  let queries=0;await page.route('**/api/discover/catalog?**',async route=>{if(route.request().url().includes('genre=Thriller')){queries++;return route.fulfill({json:{metas:[meta,{...meta,id:'tt6666666',name:'Wrong genre',genres:['Comedy']}]}})}await route.continue();});
- await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Thriller movies since 2020 rated 7 or higher');await page.locator('#ai-submit').click();
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('I would enjoy a well-reviewed thriller movie from the 2020s');await page.locator('#ai-submit').click();
  await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
  assert.equal(requests.length,1);assert.equal(queries,1);assert.equal(await page.locator('#ai-grid .poster-card').count(),1);assert.match(await page.locator('#ai-status').textContent(),/1 catalog match/);
 });
@@ -128,4 +128,13 @@ test('no exact catalog match is not reported as nonexistent and uses no AI',asyn
  await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Describe Unlisted Title');await page.locator('#ai-submit').click();
  await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-answer').textContent.includes('does not mean'));
  assert.equal(requests.length,0);assert.equal(await page.locator('#ai-grid .poster-card').count(),0);
+});
+
+test('simple filter request queries the catalog directly without any AI call',async t=>{
+ const {page,requests}=await setup(t);
+ const meta={type:'movie',id:'tt5555555',name:'Fixture Thriller',year:'2022',genres:['Thriller'],imdbRating:8};
+ await page.route('**/api/discover/catalog?**',async route=>{if(route.request().url().includes('genre=Thriller'))return route.fulfill({json:{metas:[meta]}});await route.continue();});
+ await page.locator('#open-ai').click();await page.locator('#ai-query').fill('Thriller movies since 2020 rated 7 or higher');await page.locator('#ai-submit').click();
+ await page.waitForFunction(()=>!document.querySelector('#ai-submit').disabled&&document.querySelector('#ai-grid .poster-card'));
+ assert.equal(requests.length,0);assert.match(await page.locator('#ai-status').textContent(),/1 catalog match/);
 });
