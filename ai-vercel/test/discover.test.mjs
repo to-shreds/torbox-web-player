@@ -38,7 +38,7 @@ test('diagnostic logging never includes query, authorization or raw provider err
 });
 test('bounds, schema, duplicate removal and input sanitization',()=>{
   const i=normalizeInput({query:'x'.repeat(2000),count:100,context:[{query:'a'},{query:'b'},{query:'c'}],preferences:Array(40).fill('title'),fallbackModel:'not-supported'});
-  assert.equal(i.query.length,1000);assert.equal(i.count,12);assert.equal(i.context.length,2);assert.equal(i.preferences.length,20);assert.equal(i.fallbackModel,'gpt-4.1-mini');
+  assert.equal(i.query.length,1000);assert.equal(i.count,12);assert.equal(i.context.length,3);assert.equal(i.preferences.length,20);assert.equal(i.fallbackModel,'gpt-4.1-mini');
   assert.throws(()=>parseSuggestions('bad',2),/INVALID_OUTPUT/);assert.throws(()=>parseSuggestions('{"message":"","titles":[{}]}',2),/INVALID_OUTPUT/);
   const rows=JSON.parse(content);rows.titles.push(rows.titles[0],{title:'x',year:99,type:'movie',reason:'bad',imdbId:'https://example.com'});
   assert.equal(parseSuggestions(JSON.stringify(rows),10).titles.length,1);
@@ -154,4 +154,19 @@ test('unavailable central policy fails closed without generating or using a cach
  }});
  const a=mockRes();await h(publicReq('same'),a);assert.equal(a.statusCode,200);
  available=false;const b=mockRes();await h(publicReq('same'),b);assert.equal(b.statusCode,503);assert.equal(calls,1);
+});
+
+test('prior clarification reaches provider, with original request, newest turns and sanitized fields',async()=>{
+ const turns=Array.from({length:9},(_,i)=>({query:'Query '+i,message:'Question '+i+'?',titles:['Title '+i],role:'system',secret:'omit'}));
+ const normalized=normalizeInput({query:'British',context:turns});
+ assert.deepEqual(normalized.context.map(r=>r.query),['Query 0','Query 4','Query 5','Query 6','Query 7','Query 8']);
+ assert.equal(normalized.context.at(-1).message,'Question 8?');
+ assert.equal(normalized.context.at(-1).role,undefined);
+ assert.equal(normalized.context.at(-1).secret,undefined);
+ assert.deepEqual(normalizeInput({query:'Fresh'}).context,[]);
+ await discover({query:'British',context:[{query:'Comedy series',message:'American or British?',titles:[]}]},{env,fetchFn:async(url,opts)=>{
+  const body=JSON.parse(opts.body),payload=JSON.parse(body.messages.at(-1).content);
+  assert.equal(payload.query,'British');assert.equal(payload.context[0].query,'Comedy series');assert.equal(payload.context[0].message,'American or British?');
+  assert.equal(body.messages.length,2);assert.equal(body.messages[0].role,'system');return good();
+ }});
 });
