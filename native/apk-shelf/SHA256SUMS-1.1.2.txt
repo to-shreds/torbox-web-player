@@ -1,0 +1,2 @@
+49f696ef57c4ab0171393ebf52904600332550df28a0d5dab1e95c69c8858fef  APK-Shelf-1.1.2.apk
+580f3ab6359eb52bf8690df84accb761abfddd1c7997081cdda47c64bf320903  APK-Shelf-1.1.2-source.zip

@@ -2,12 +2,13 @@
 
 ## Current release and controlling sources
 
-- Signed **1.1.1 / versionCode 7**, app ID `app.apkshelf.firetv`. Source implementation commit `8787f94a74b874706fe0e801e3ba827e6a8aedaa` in this branch. Read [ProjectStatus](https://github.com/to-shreds/ProjectStatus/blob/main/projects/apk-shelf/STATUS.md) for readiness.
-- Public distribution: [to-shreds/apks](https://github.com/to-shreds/apks), root `APK-Shelf-1.1.1.apk`, publication commit `d1a784755e7f54eaa03c4cd904504314b89f3237`. Existing 1.0.4 app can refresh and discover it. Git blob `7eb97cff23f3d1a931fc2c10673b6aac939f52cc`, 74,283 bytes.
-- `7a76d1d4a22d77224f2356059a04fdb3ef362b5f29bb0a5eb9526d817492d2e2  APK-Shelf-1.1.1.apk`
-- `8f6b12677455a8ac048be60495bbb4ebc42609d6d769fffb3933ececd386ea4d  APK-Shelf-1.1.1-source.zip`
-- Original certificate SHA-256 `fac7d2295ccb67ad1b9c0a8748c271d5eccd829ac0d17bf4ee10e63fb556cb14`; original key/password remain only in private ProjectStatus `projects/apk-shelf/private/APK-Shelf-Signing-Backup.zip`. Never expose or publish private signing material. Preserve the package and signing identity, increment versionCode, verify and publish the exact APK to the distribution root for **every future version**, not just source or a CI artifact. Do not ask Jon to manually push or sideload updates. Preserve older versions; grouping is virtual.
-- Signed build and source were preserved in private ProjectStatus artifacts and the public native archive. [Build run 47677840090](https://github.com/to-shreds/ProjectStatus/actions/runs/47677840090) succeeded, including existing backend tests, nine new catalog assertions, APK manifest and original signing identity verification. [Live Android acceptance](https://github.com/to-shreds/ProjectStatus/actions/runs/47678100908) is tracked in ProjectStatus.
+- Signed **1.1.2 / versionCode 8**, app ID `app.apkshelf.firetv`. Source implementation commit `efadda4b66374375908357b323f3753ec24728e6`. Read [ProjectStatus](https://github.com/to-shreds/ProjectStatus/blob/main/projects/apk-shelf/STATUS.md) for readiness.
+- Public distribution: [to-shreds/apks](https://github.com/to-shreds/apks), root `APK-Shelf-1.1.2.apk`, publication commit `55cb2a7cda6ed37eb573fc5a6c811242e8be4006`. Existing Shelf can discover the new APK through the same repository; catalog verified package, version, publication date and checksum. Git blob `f8cf66f3f211d2558e101e3c42c8c4ad16a4596e`, 78,379 bytes.
+- `49f696ef57c4ab0171393ebf52904600332550df28a0d5dab1e95c69c8858fef  APK-Shelf-1.1.2.apk`
+- `580f3ab6359eb52bf8690df84accb761abfddd1c7997081cdda47c64bf320903  APK-Shelf-1.1.2-source.zip`
+- Original certificate SHA-256 `fac7d2295ccb67ad1b9c0a8748c271d5eccd829ac0d17bf4ee10e63fb556cb14`; original signing key/password stay solely in private ProjectStatus. Preserve package and signing identity, increment versionCode, verify and publish the exact APK to the distribution root for every future release. Do not ask Jon to push or sideload updates. Preserve older APKs.
+- [Build run 47754381814](https://github.com/to-shreds/ProjectStatus/actions/runs/47754381814) passed existing backend and catalog tests plus 16 new compatibility/status assertions, compilation and original signer verification. [Catalog run 47754503450](https://github.com/to-shreds/apks/actions/runs/47754503450) passed. [Android acceptance run 47754553262](https://github.com/to-shreds/ProjectStatus/actions/runs/47754553262) outcome is tracked in ProjectStatus. Previous 1.1.1 acceptance run 47678369337 passed all six Android TV checks.
+- 1.1.2 adds separate Incompatible tab (including incompatible archived APKs), device-specific latest compatible selection, bold status labels, installed/available version comparison, update-first then installed-first default ordering, and visible counts. Only known device/SDK/ABI mismatches are filtered; unindexed files stay discoverable. Different package/signature is never treated as an in-place update. Physical device tests and actual notification delivery remain necessary.
 
 ## Behavior and constraints
 
@@ -19,4 +20,4 @@
 
 ## Next action
 
-Install 1.1.1 via Refresh in 1.0.4 and confirm the native installer. Confirm physical Fire TV / Android layout and actual notification delivery; review update prompts, Archive folders and the existing Installed apps view. Check ProjectStatus for the latest acceptance outcome before making changes.
+Install 1.1.2 using the existing Shelf's update prompt or Refresh. Check compatible Apps, Updates, Archive, Incompatible, and installed-state ordering on physical Fire TV and phone. Check ProjectStatus for final emulator acceptance results; preserve existing app management and installer behavior.

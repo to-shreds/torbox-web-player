@@ -4,7 +4,7 @@ A small native Android / Fire TV utility: put ordinary APK files in a GitHub fol
 
 ## Using the app
 
-1. Install **[APK Shelf 1.1.1](https://raw.githubusercontent.com/to-shreds/apks/main/APK-Shelf-1.1.1.apk)** on Fire TV. It installs over versions 1.0.0 through 1.0.4 using the same signing certificate.
+1. Install **[APK Shelf 1.1.2](https://raw.githubusercontent.com/to-shreds/apks/main/APK-Shelf-1.1.2.apk)** on Fire TV. It installs over versions 1.0.0 through 1.1.1 using the same signing certificate.
 2. Open APK Shelf. It defaults to **[to-shreds/apks](https://github.com/to-shreds/apks)**, using its default branch and repository root.
 3. For smaller apps, upload a normal `.apk` to that repository's root using **Add file → Upload files** (GitHub website limit: 25 MiB).
 4. For larger apps, open **[Releases](https://github.com/to-shreds/apks/releases)**, choose an existing release such as **Apk library → Edit**, and attach the `.apk` file as a release asset. You can also publish a new release. GitHub supports release assets up to 2 GiB each.
@@ -15,6 +15,10 @@ Each row identifies a **Repository file** or **Release: [release name]**. All pu
 The first time, allow APK Shelf under **Settings > My Fire TV > Developer Options > Install unknown apps**. The app has an **Allow installs** button to help. Some Fire OS versions use different wording or open the main settings screen instead. If Developer Options is hidden, open **About**, highlight the device name, and press Select seven times. Older devices use a global **Apps from Unknown Sources** setting.
 
 The default repository is **public**. Only upload software you have the right to redistribute publicly. No GitHub token is needed for its APKs or release assets.
+
+## Version 1.1.2: compatible apps and clear installation status
+
+Apps and Archive exclude known incompatible APKs by default. A separate Incompatible tab lists those APKs, including old versions, and explains their device, Android API, or processor incompatibility. Unindexed APKs remain discoverable with unknown status. Apps uses the latest compatible non-physically-archived build per product and defaults to sorting updates first, installed apps next, and uninstalled apps afterward. Bold color-coded states explicitly identify update availability, installed/current, installed/newer, not installed, signature conflict, separately installed product builds, and unknown status. Installed and available versions are displayed together. The Updates count and optional install flow still require matching Android package and signer.
 
 ## Version 1.1.1: app catalog and updates
 
@@ -88,7 +92,7 @@ This is for Android-based Fire OS devices, including the Fire TV Stick 4K Plus. 
 
 ## Build and maintenance
 
-Package: `app.apkshelf.firetv`. Version: `1.1.1` / code `7`. Minimum Android API: 22. Target/compile API: 35. Native Java with platform widgets and networking; no external application runtime dependencies.
+Package: `app.apkshelf.firetv`. Version: `1.1.2` / code `8`. Minimum Android API: 22. Target/compile API: 35. Native Java with platform widgets and networking; no external application runtime dependencies.
 
 See [tools/README.md](tools/README.md) for the direct JDK/Android SDK build, [docs/VERIFICATION-1.0.4.md](docs/VERIFICATION-1.0.4.md) for installed-app inventory verification and Fire TV limitations (earlier records remain in [VERIFICATION-1.0.1.md](docs/VERIFICATION-1.0.1.md) and [VERIFICATION.md](docs/VERIFICATION.md)), and [HANDOFF.md](HANDOFF.md) for continuation state. The release signing key is backed up separately in the private project records; it is deliberately excluded from this source archive. Preserve that key and package name for future updates.
 
