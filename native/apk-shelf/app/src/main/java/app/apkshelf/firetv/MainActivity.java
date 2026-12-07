@@ -67,12 +67,13 @@ public final class MainActivity extends Activity {
     private final List<ShelfCatalog.Item> entries = new ArrayList<>();
     private final List<ShelfCatalog.Item> allItems = new ArrayList<>();
     private final List<ShelfCatalog.Item> updateQueue = new ArrayList<>();
-    private int tab = 0, sort = 0;
+    private int tab = 0, sort = 2;
+    private final java.util.Map<ShelfCatalog.Item,ShelfCatalog.Display> displays = new java.util.HashMap<>();
     private String archiveGroup = "";
     private final java.util.Map<String,Integer> archiveCounts = new java.util.HashMap<>();
     private long lastRefresh = 0;
     private String query = "";
-    private Button appsTab, updatesTab, archiveTab, sortButton, batchButton;
+    private Button appsTab, updatesTab, archiveTab, incompatibleTab, sortButton, batchButton;
     private EditText searchBox;
     private boolean batchActive;
     private boolean showUpdatePrompt;
@@ -200,6 +201,10 @@ public final class MainActivity extends Activity {
         tabs.addView(appsTab,equalToolbar());
         tabs.addView(updatesTab,equalToolbar());
         tabs.addView(archiveTab,equalToolbar());
+        incompatibleTab = button("Incompatible", v -> changeTab(3));
+        incompatibleTab.setTextSize(11);
+        incompatibleTab.setPadding(dp(2),dp(2),dp(2),dp(2));
+        tabs.addView(incompatibleTab,equalToolbar());
         root.addView(tabs);
 
         LinearLayout search = new LinearLayout(this);
@@ -216,7 +221,7 @@ public final class MainActivity extends Activity {
             public void afterTextChanged(Editable e) {}
         });
         search.addView(searchBox,new LinearLayout.LayoutParams(0,dp(40),1));
-        sortButton=button("A–Z",v->{sort=(sort+1)%3;renderEntries();});
+        sortButton=button("Status first",v->{sort=(sort+1)%3;renderEntries();});
         search.addView(sortButton,toolbarParams());
         batchButton=button("Update all",v->startBatch());
         batchButton.setVisibility(View.GONE);
@@ -335,15 +340,28 @@ public final class MainActivity extends Activity {
     }
 
     private void renderEntries() {
-        if(adapter==null || countLabel==null || updatesTab==null) return;
+        if(adapter==null || countLabel==null || incompatibleTab==null) return;
         List<ShelfCatalog.Item> updates=ShelfCatalog.updates(this,allItems);
+        List<ShelfCatalog.Item> current=ShelfCatalog.compatibleLatest(this,allItems);
+        displays.clear();
+        for(ShelfCatalog.Item i:allItems) displays.put(i,ShelfCatalog.display(this,i,allItems));
         entries.clear();
         archiveCounts.clear();
         java.util.Map<String,ShelfCatalog.Item> folders=new java.util.HashMap<>();
-        List<ShelfCatalog.Item> source=tab==1?updates:allItems;
+        List<ShelfCatalog.Item> source=tab==1?updates:tab==0?current:allItems;
+        int incompatible=0, installed=0;
+        for(ShelfCatalog.Item i:allItems) {
+            if(displays.get(i).state==ShelfCatalog.State.INCOMPATIBLE) incompatible++;
+        }
+        for(ShelfCatalog.Item i:current) {
+            ShelfCatalog.State state=displays.get(i).state;
+            if(state==ShelfCatalog.State.UPDATE || state==ShelfCatalog.State.CURRENT || state==ShelfCatalog.State.NEWER
+                    || state==ShelfCatalog.State.SIGNER || state==ShelfCatalog.State.RELATED) installed++;
+        }
         String needle=query.trim().toLowerCase(Locale.ROOT);
         for(ShelfCatalog.Item i:source) {
-            if(tab==0 && i.archived || tab==2 && !i.archived) continue;
+            boolean bad=displays.get(i).state==ShelfCatalog.State.INCOMPATIBLE;
+            if(tab==3 && !bad || tab!=3 && bad || tab==2 && current.contains(i)) continue;
             if(!needle.isEmpty() && !(i.title()+" "+i.apk.name+" "+i.packageId).toLowerCase(Locale.ROOT).contains(needle)) continue;
             if(tab==2) {
                 String group=i.group();
@@ -361,18 +379,27 @@ public final class MainActivity extends Activity {
         if(tab==2 && archiveGroup.isEmpty()) entries.addAll(folders.values());
         Comparator<ShelfCatalog.Item> name=(a,b)->a.title().compareToIgnoreCase(b.title());
         if(sort==1) Collections.sort(entries,(a,b)->{int v=b.date.compareTo(a.date);return v==0?name.compare(a,b):v;});
-        else if(sort==2) Collections.sort(entries,(a,b)->{int v=Boolean.compare(!"Update".equals(ShelfCatalog.action(this,a)),!"Update".equals(ShelfCatalog.action(this,b)));return v==0?name.compare(a,b):v;});
+        else if(sort==2 && (tab==0 || tab==1)) Collections.sort(entries,(a,b)->{
+            int v=Integer.compare(displays.get(a).state.rank,displays.get(b).state.rank);
+            if(v==0) v=name.compare(a,b);
+            return v==0?ShelfCatalog.newer(b,a):v;
+        });
         else Collections.sort(entries,(a,b)->{int v=name.compare(a,b);return v==0?ShelfCatalog.newer(b,a):v;});
         appsTab.setText("Apps");
         updatesTab.setText("Updates ("+updates.size()+")");
+        updatesTab.setTextColor(updates.isEmpty()?TEXT:Color.rgb(255,207,102));
         archiveTab.setText(tab==2 && !archiveGroup.isEmpty()?"Archive / Back":"Archive");
+        incompatibleTab.setText("Incompatible ("+incompatible+")");
         appsTab.setSelected(tab==0);
         updatesTab.setSelected(tab==1);
         archiveTab.setSelected(tab==2);
-        sortButton.setText(sort==0?"A–Z":sort==1?"Newest":"Updates first");
+        incompatibleTab.setSelected(tab==3);
+        sortButton.setText(sort==0?"A–Z":sort==1?"Newest":"Status first");
         batchButton.setVisibility(tab==1 && !updates.isEmpty()?View.VISIBLE:View.GONE);
-        countLabel.setText(tab==2?(archiveGroup.isEmpty()?entries.size()+" archived apps":entries.size()+" older versions"):entries.size()+(entries.size()==1?" app":" apps"));
-        emptyLabel.setText(tab==1?"All apps are up to date.":tab==2?"No archived versions.":"No matching apps.");
+        countLabel.setText(tab==0?installed+" installed  |  "+updates.size()+" updates  |  "+entries.size()+" shown":
+                tab==2?(archiveGroup.isEmpty()?entries.size()+" archived apps":entries.size()+" older versions"):
+                tab==3?entries.size()+" incompatible APKs":entries.size()+" available updates");
+        emptyLabel.setText(tab==1?"No compatible updates available.":tab==2?"No archived versions.":tab==3?"No known incompatible APKs.":"No matching apps.");
         adapter.notifyDataSetChanged();
     }
 
@@ -416,7 +443,9 @@ public final class MainActivity extends Activity {
         if(!compatible.isEmpty()) message+="\n\n"+compatible+".";
         if("Different signing key".equals(action)) message+="\n\nThis build cannot replace the installed app. Keep your existing installation.";
         if("Older version".equals(action)) message+="\n\nAndroid normally blocks downgrading an installed app.";
-        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(item.title()).setMessage(message).setNegativeButton("Back",null);
+        ShelfCatalog.Display display=ShelfCatalog.display(this,item,allItems);
+        if(display.state==ShelfCatalog.State.RELATED) message+="\n\nAnother build of this product is installed. This APK has a different package ID and installs separately; it will not replace your existing build.";
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(item.title()+"\n"+display.state.label).setMessage(message).setNegativeButton("Back",null);
         if("Open".equals(action)) {
             Intent launch=getPackageManager().getLeanbackLaunchIntentForPackage(item.packageId);
             if(launch==null) launch=getPackageManager().getLaunchIntentForPackage(item.packageId);
@@ -863,34 +892,58 @@ public final class MainActivity extends Activity {
         @Override public ShelfCatalog.Item getItem(int position) { return entries.get(position); }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View convert, ViewGroup parent) {
-            LinearLayout row;
-            TextView filename;
-            TextView detail;
+            LinearLayout row, top;
+            TextView filename, detail, state;
             if (convert == null) {
                 row = new LinearLayout(MainActivity.this);
                 row.setOrientation(LinearLayout.VERTICAL);
-                row.setPadding(dp(9), dp(5), dp(9), dp(5));
-                row.setMinimumHeight(dp(42));
-                filename = text("", 15, TEXT);
-                filename.setSingleLine(true);
-                filename.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-                detail = text("", 12, MUTED);
-                row.addView(filename, matchWrap());
-                row.addView(detail, matchWrap());
+                row.setPadding(dp(9),dp(6),dp(9),dp(6));
+                row.setMinimumHeight(dp(48));
+                top=new LinearLayout(MainActivity.this);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                filename=text("",15,TEXT);
+                filename.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+                filename.setMaxLines(2);
+                filename.setEllipsize(TextUtils.TruncateAt.END);
+                state=text("",12,MUTED);
+                state.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+                state.setGravity(Gravity.END);
+                state.setMaxLines(2);
+                state.setMaxWidth(dp(ShelfCatalog.television(MainActivity.this)?230:140));
+                LinearLayout.LayoutParams titleParams=new LinearLayout.LayoutParams(0,-2,1);
+                titleParams.rightMargin=dp(8);
+                top.addView(filename,titleParams);
+                top.addView(state,new LinearLayout.LayoutParams(-2,-2));
+                row.addView(top,matchWrap());
+                detail=text("",12,MUTED);
+                detail.setMaxLines(3);
+                row.addView(detail,matchWrap());
             } else {
-                row = (LinearLayout) convert;
-                filename = (TextView) row.getChildAt(0);
-                detail = (TextView) row.getChildAt(1);
+                row=(LinearLayout)convert;
+                top=(LinearLayout)row.getChildAt(0);
+                filename=(TextView)top.getChildAt(0);
+                state=(TextView)top.getChildAt(1);
+                detail=(TextView)row.getChildAt(1);
             }
-            ShelfCatalog.Item entry = getItem(position);
-            String action=ShelfCatalog.action(MainActivity.this,entry);
+            ShelfCatalog.Item entry=getItem(position);
+            ShelfCatalog.Display d=displays.get(entry);
+            if(d==null) d=ShelfCatalog.display(MainActivity.this,entry,allItems);
+            filename.setText(entry.title());
             if(tab==2 && archiveGroup.isEmpty()) {
                 Integer count=archiveCounts.get(entry.group());
-                filename.setText(entry.title()+"  /  Archive");
+                state.setText("ARCHIVE");
+                state.setTextColor(MUTED);
                 detail.setText((count==null?0:count)+" older version(s)");
             } else {
-                filename.setText(entry.title()+"   |   "+action);
-                detail.setText(entry.versionLabel()+"  •  "+entry.dateLabel()+"  •  "+ShelfCatalog.installedLabel(MainActivity.this,entry));
+                state.setText(d.state.label);
+                switch(d.state) {
+                    case UPDATE: state.setTextColor(Color.rgb(255,207,102)); break;
+                    case CURRENT: case NEWER: state.setTextColor(Color.rgb(120,225,170)); break;
+                    case SIGNER: case INCOMPATIBLE: state.setTextColor(Color.rgb(255,160,150)); break;
+                    case RELATED: state.setTextColor(Color.rgb(255,207,102)); break;
+                    default: state.setTextColor(MUTED);
+                }
+                detail.setText(d.details+(tab==3 && entry.archived?"  |  Archived":""));
             }
             return row;
         }

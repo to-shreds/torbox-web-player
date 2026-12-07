@@ -133,11 +133,87 @@ final class ShelfCatalog {
                 || c.getPackageManager().hasSystemFeature("android.hardware.type.television");
     }
     static String compatibility(Context c,Item i) {
-        if("tv".equals(i.target) && !television(c)) return "TV version";
-        if("mobile".equals(i.target) && television(c)) return "Phone/tablet version";
-        if(i.minSdk>Build.VERSION.SDK_INT) return "Requires newer Android";
-        if(!i.abis.isEmpty() && Collections.disjoint(i.abis,Arrays.asList(Build.SUPPORTED_ABIS))) return "Unsupported processor";
+        return compatibility(i,television(c),Build.VERSION.SDK_INT,Arrays.asList(Build.SUPPORTED_ABIS));
+    }
+    static String compatibility(Item i,boolean tv,int sdk,List<String> abis) {
+        if(!i.known()) return "";
+        if("tv".equals(i.target) && !tv) return "TV version only";
+        if("mobile".equals(i.target) && tv) return "Phone/tablet version only";
+        if(i.minSdk>sdk) return "Requires Android API "+i.minSdk;
+        if(!i.abis.isEmpty() && Collections.disjoint(i.abis,abis)) return "Unsupported processor";
         return "";
+    }
+    /** Pick newest usable release per product; never promote explicitly archived builds. */
+    static List<Item> compatibleLatest(List<Item> items,boolean tv,int sdk,List<String> abis) {
+        Map<String,Item> latest=new HashMap<>();
+        List<Item> unknown=new ArrayList<>();
+        for(Item i:items) {
+            if(i.archivedPath || !compatibility(i,tv,sdk,abis).isEmpty()) continue;
+            if(!i.known()) {unknown.add(i);continue;}
+            Item prior=latest.get(i.group());
+            if(prior==null || newer(i,prior)>0) latest.put(i.group(),i);
+        }
+        unknown.addAll(latest.values());
+        return unknown;
+    }
+    static List<Item> compatibleLatest(Context c,List<Item> items) {
+        return compatibleLatest(items,television(c),Build.VERSION.SDK_INT,Arrays.asList(Build.SUPPORTED_ABIS));
+    }
+    enum State {
+        UPDATE("UPDATE AVAILABLE",0),
+        CURRENT("INSTALLED • UP TO DATE",1),
+        NEWER("INSTALLED • NEWER VERSION",1),
+        SIGNER("INSTALLED • SIGNING CONFLICT",2),
+        RELATED("OTHER BUILD INSTALLED",2),
+        NOT_INSTALLED("NOT INSTALLED",3),
+        UNKNOWN("STATUS UNKNOWN",4),
+        INCOMPATIBLE("INCOMPATIBLE",5);
+        final String label;
+        final int rank;
+        State(String label,int rank){this.label=label;this.rank=rank;}
+    }
+    static State state(boolean known,String incompatible,boolean installed,boolean signerMatches,
+                       long installedCode,long availableCode,boolean related) {
+        if(!incompatible.isEmpty()) return State.INCOMPATIBLE;
+        if(!known) return State.UNKNOWN;
+        if(!installed) return related?State.RELATED:State.NOT_INSTALLED;
+        if(!signerMatches) return State.SIGNER;
+        if(installedCode<availableCode) return State.UPDATE;
+        if(installedCode==availableCode) return State.CURRENT;
+        return State.NEWER;
+    }
+    static final class Display {
+        final State state;
+        final String details,reason;
+        Display(State state,String details,String reason) {this.state=state;this.details=details;this.reason=reason;}
+    }
+    static Display display(Context c,Item i,List<Item> all) {
+        String reason=compatibility(c,i);
+        PackageInfo p=installed(c,i);
+        PackageInfo related=null;
+        if(p==null && i.known() && !i.family.isEmpty()) {
+            for(Item other:all) {
+                if(other.known() && !other.packageId.equals(i.packageId) && i.group().equals(other.group())) {
+                    PackageInfo candidate=installed(c,other);
+                    if(candidate!=null && (related==null || versionCode(candidate)>versionCode(related))) related=candidate;
+                }
+            }
+        }
+        State s=state(i.known(),reason,p!=null,p!=null && i.signer.equals(signer(p)),
+                p==null?-1:versionCode(p),i.code,related!=null);
+        String details;
+        if(p!=null) {
+            String ver=p.versionName==null?String.valueOf(versionCode(p)):p.versionName;
+            details="Installed: "+ver+"  |  Available: "+i.versionLabel();
+        } else if(related!=null) {
+            String ver=related.versionName==null?String.valueOf(versionCode(related)):related.versionName;
+            details="Other build: "+ver+"  |  Available: "+i.versionLabel()+" (separate app)";
+        } else {
+            details=i.versionLabel();
+            if(!i.known()) details+="  |  Metadata not yet indexed";
+        }
+        if(!reason.isEmpty()) details+="  |  "+reason;
+        return new Display(s,details+"  |  "+i.dateLabel(),reason);
     }
     static long versionCode(PackageInfo p) {
         return Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;
