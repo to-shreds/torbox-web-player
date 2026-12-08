@@ -1,15 +1,15 @@
 import {createWatchParty} from './watch-party.js?v=release-1.2.8-party.1';
-import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.24-ai-no-code.1';
+import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.30-reliability.1';
 import { getRatingsKey, setRatingsKey } from './title-ratings.js?v=release-1.2.16-details.1';
 import { diagnosePlaybackFailure } from './playback-errors.js?v=release-1.2.8-party.1';
-import { PlaybackAudioCheck } from './playback-lifecycle.js?v=release-1.2.16-details.1';
+import { PlaybackAudioCheck, fetchEpisodeSegments, pickEpisodeSegment, episodeSegmentIdentity } from './playback-lifecycle.js?v=release-1.2.30-reliability.1';
 import { apiUrl, mediaUrl, apiMode, getSessionToken, setSessionToken, clearSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
 import { rememberApiKey, loadRememberedApiKey, forgetApiKey } from './vault.js?v=release-1.2.8-party.1';
 import { createEncryptedTransfer, decryptEncryptedTransfer, applyTransferredState, transferLookup, transferCodeFromHash, buildTransferLink } from './device-transfer.js?v=release-1.2.8-party.1';
-import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.8-party.1';
-import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.8-party.1';
+import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.30-reliability.1';
+import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.30-reliability.1';
 import { TraktIntegration, mergeContinueWatching } from './trakt.js?v=release-1.2.16-details.1';
-import { rememberSourceSuccess, setAudioFeedback, setSourceBad, clearSourceMemory, noteAudioDecodeFailure, resetNegativeAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
+import { rememberSourceSuccess, setAudioFeedback, setSourceBad, clearSourceMemory, noteAudioDecodeFailure, resetNegativeAudioFeedback } from './source-memory.js?v=release-1.2.30-reliability.1';
 import { clearSearchHistory } from './search-history.js?v=release-1.2.8-party.1';
 import { hasParentPin, setParentPin, verifyParentPin, getKidProfile, updateKidProfile, resetKidAllowance, grantKidExtension, canStartKidPlayback, consumeKidPlayback, formatKidUsage } from './parental-controls.js?v=release-1.2.8-party.1';
 const $ = id => document.getElementById(id);
@@ -219,6 +219,7 @@ function bindRecentLongPress(card,item){
   let longPressed=false,timer=null;
   const cancel=()=>{if(timer)clearTimeout(timer);timer=null;};
   card.addEventListener('pointerdown',event=>{
+    longPressed=false;
     if(event.button>0||!getSettings().longPressShortcuts)return;
     cancel();timer=setTimeout(()=>{timer=null;longPressed=true;discoveryUI.openHistoryTitle(item);},550);
   });
@@ -423,7 +424,7 @@ async function connectWithKey(apiKey, remember = false) {
   sessionToken = result.sessionToken || '';
   if (!sessionToken || !setSessionToken(sessionToken)) throw new Error('The browser could not save the private session.');
   csrf = result.csrf;
-  if (remember) await rememberApiKey(apiKey);
+  if (remember) { try { await rememberApiKey(apiKey); } catch { return { ...result, rememberFailed: true }; } }
   return result;
 }
 function clearSetupTransferHash(){try{history.replaceState(null,'',location.pathname+location.search)}catch{}}
@@ -460,7 +461,13 @@ async function bootstrap() {
     const invite = guestTokenFromHash();
     if (invite && !guestMode) {
       startupStage('Opening shared access…','Validating the temporary guest link.');
-      await acceptGuestInvite(invite); return await bootstrap();
+      try { await acceptGuestInvite(invite); }
+      catch (error) {
+        // Connection and rate-limit failures keep the link so Retry can try it again.
+        if (error?.status >= 400 && error.status < 500 && ![408, 429].includes(error.status)) { try { history.replaceState(null, '', location.pathname + location.search); } catch {} }
+        throw error;
+      }
+      return await bootstrap();
     }
     startupStage('Checking this session…','Connecting to the private player service.');
     const wakeTimer=setTimeout(()=>startupStage('Waking the player service…','The backend sleeps when idle and can take around a minute to restart.'),2500);
@@ -514,12 +521,13 @@ $('cancel-resume').addEventListener('click',()=>{discoveryUI?.cancelPlayback();v
 $('login-form').addEventListener('submit', async event => {
   event.preventDefault(); const button = event.submitter; button.disabled = true; text('login-message', 'Checking TorBox…');
   const apiKey = $('api-key').value,previous=sessionToken; $('api-key').value = '';
-  try { await connectWithKey(apiKey, $('remember-key').checked); text('login-message', ''); await bootstrap(); }
+  try { const connected = await connectWithKey(apiKey, $('remember-key').checked); text('login-message', connected?.rememberFailed ? 'Signed in. This browser could not save the key for next time.' : ''); await bootstrap(); }
   catch (error) { if(sessionToken===previous&&!partyGuestMode&&!partyLobbyActive){clearSessionToken(); sessionToken = ''; csrf = ''; text('login-message', error.message, true);} }
   finally { button.disabled = false; }
 });
 $('forget-key').addEventListener('click', async () => {
-  await forgetApiKey(); $('remember-key').checked = false; text('login-message', 'Saved key removed from this device.');
+  try { await forgetApiKey(); $('remember-key').checked = false; text('login-message', 'Saved key removed from this device.'); }
+  catch { text('login-message', 'The saved key could not be removed. Clear this site\'s data in the browser settings.', true); }
 });
 async function performLogout(){
   if(partyGuestMode){await watchParty.leave();return;}
@@ -564,7 +572,8 @@ function updatePauseCard(context=active){
 async function saveProgress(context = active, keepalive = false) {
   if (!context || context.partyGuest || !context.ready || !Number.isFinite(context.video.duration) || !context.video.duration) return;
   const position = Number.isFinite(context.video.currentTime) ? context.video.currentTime : 0, duration = context.video.duration;
-  if (context.playbackContext) { recordRecent(context.playbackContext, position, duration); scheduleRecentRender(); }
+  // After `ended` or auto-next marked this playback finished, later saves must not reopen it.
+  if (context.playbackContext) { recordRecent(context.playbackContext, position, duration, { completed: context.completedRecorded === true }); scheduleRecentRender(); }
   if (!context.started) return;
   const seq = ++context.seq;
   try {
@@ -797,7 +806,45 @@ async function resumeAfterKidParentAction(){
   return true;
 }
 
+
+function hideEpisodeSkip(){const button=$('skip-episode-segment');if(button)button.hidden=true;}
+function episodeSkipEnabled(context,settings=getSettings()){
+  return !!context&&active===context&&!context.eventAbort?.signal.aborted&&!guestMode&&!context.partyGuest&&!watchParty?.isActive()&&!partyLobbyActive&&!kidEnabled()&&!!episodeSegmentIdentity(context.playbackContext?.current)&&(settings.skipIntro!=='off'||settings.skipRecap!=='off');
+}
+function episodeSkipCandidate(context,allowAuto=false){
+  if(!episodeSkipEnabled(context)||!context.ready||!context.started||context.recovering||context.audioFailureHandled&&!context.audioConfirmed&&context.audioCheck.state!=='decoded'||context.video.paused||context.video.ended||context.video.seeking||stillWatchingPromptActive||$('kid-limit-dialog').open)return null;
+  return pickEpisodeSegment(context.skipSegments||[],getSettings(),context.video.currentTime,context.video.duration,{allowAuto,used:context.skipUsed,resumePosition:context.skipResumePosition,seekPosition:context.skipSeekPosition});
+}
+function applyEpisodeSkip(context,segment){
+  if(!segment||active!==context)return;
+  const current=episodeSkipCandidate(context);
+  if(!current||current.type!==segment.type||current.end!==segment.end)return;
+  try{
+    context.skipUsed.add(segment.type);
+    context.video.currentTime=segment.end;
+    hideEpisodeSkip();
+  }catch{hideEpisodeSkip();}
+}
+function updateEpisodeSkip(context=active,allowAuto=false){
+  if(active!==context)return;
+  const button=$('skip-episode-segment'),segment=episodeSkipCandidate(context,allowAuto);
+  if(!segment){hideEpisodeSkip();return;}
+  if(segment.auto){applyEpisodeSkip(context,segment);return;}
+  button.textContent=segment.type==='recap'?'Skip recap':'Skip intro';
+  button.hidden=false;
+}
+function loadEpisodeSkip(context=active){
+  if(!episodeSkipEnabled(context)||context.skipRequested)return;
+  context.skipRequested=true;
+  void fetchEpisodeSegments(context.playbackContext.current,{signal:context.eventAbort.signal}).then(segments=>{
+    if(active!==context||context.eventAbort.signal.aborted)return;
+    context.skipSegments=segments;updateEpisodeSkip(context);
+  });
+}
+$('skip-episode-segment').addEventListener('click',()=>{const context=active;if(context)applyEpisodeSkip(context,episodeSkipCandidate(context));});
+
 async function detachPlayback({preserveVideo=false}={}) {
+  hideEpisodeSkip();
   const old = active;if(old){tickKidUsage(old,true);trakt.stopped(old);resetNextEpisodeState(old,{abortPreparation:true});} active = null; hidePauseCard();void releaseWakeLock();
   if (!old) {const idle=$('video-slot').querySelector('video');if(idle&&!preserveVideo){idle.removeAttribute('src');idle.load();idle.remove();}return preserveVideo?idle:null;}
   clearInterval(old.timer);clearInterval(old.kidTimer);clearTimeout(old.bufferTimer);clearTimeout(old.sleepTimer);clearTimeout(old.healthyTimer);clearTimeout(old.startupTimer);old.eventAbort?.abort();
@@ -832,8 +879,10 @@ async function startPlayback(file, playbackContext = null) {
     try{video.disablePictureInPicture=false;}catch{}
     const context = { file, partyGuest:partyGuestMode, mediaIdentity:result.mediaIdentity, playbackProof:result.playbackProof, viewer:selectedViewer, leaseId:result.leaseId, seq:0, video, mediaUrl:mediaUrl(result.mediaUrl), playbackContext, diagnosing:false, recovering:false, ready:false, started:false, timer:null, kidTimer:null, kidLastAt:0, kidLastPosition:0, bufferTimer:null, sleepTimer:null, healthyTimer:null, startupTimer:null, sourceLearned:false, lastTime:0, nextPromptActive:false, nextCountdownStart:null, nextWatchCredits:false, nextTransitionStarted:false, nextEnded:false, nextWarmAttempted:false, nextPrepareAbort:null, nextPreparePromise:null, nextPrepared:null, nextPrepareError:'', completedRecorded:false, eventAbort:new AbortController() };
     context.audioCheck = new PlaybackAudioCheck(); context.audioFailureHandled = false; context.audioConfirmed = false;
+    context.skipUsed=new Set();context.skipSegments=[];context.skipResumePosition=0;context.skipSeekPosition=null;
     active = context;watchParty?.onPlayback(context);if(video.parentElement!==$('video-slot'))$('video-slot').replaceChildren(video);setHealthSource(context);updatePlayerModeActions();
     const listen=(name,handler)=>video.addEventListener(name,handler,{signal:context.eventAbort.signal});
+    loadEpisodeSkip(context);
     const clearBuffer = () => { clearTimeout(context.bufferTimer); context.bufferTimer = null; };
     const recover = async (reason, diagnosis = null) => {
       if (active !== context || context.recovering || video.ended || (reason === 'buffer' && (!context.started || video.paused))) return;
@@ -844,7 +893,7 @@ async function startPlayback(file, playbackContext = null) {
       }
       if (!getSettings().autoRecovery) { hideResumeOverlay(); setPlaybackHealth(reason==='buffer'?'Buffering':'Playback problem','Automatic recovery is off.'); text('player-message', reason === 'buffer' ? 'Playback is buffering. Automatic recovery is off in Settings.' : (diagnosis?.message||'Playback failed. Automatic recovery is off in Settings.'), true); return; }
       if(watchParty?.isActive()){video.pause();clearBuffer();hideResumeOverlay();text('player-message','Watch party paused. Leave the party before choosing a different source.',true);return;}
-      context.recovering = true; clearBuffer();clearTimeout(context.startupTimer);clearTimeout(context.healthyTimer); hidePauseCard(); void saveProgress(context); video.pause();
+      context.recovering = true; hideEpisodeSkip(); clearBuffer();clearTimeout(context.startupTimer);clearTimeout(context.healthyTimer); hidePauseCard(); void saveProgress(context); video.pause();
       if(playbackContext){
         const current=Number.isFinite(video.currentTime)?video.currentTime:0;
         // Each silent version plays a few seconds while its sound is checked.
@@ -907,6 +956,7 @@ async function startPlayback(file, playbackContext = null) {
       let position = Number.isFinite(playbackContext?.recoveryPosition)?Math.max(0,playbackContext.recoveryPosition):playbackContext?.forceStartOver ? 0 : (local ? resumePosition(local) : (result.progress.position || remotePosition));
       const rewind = Number(playbackContext?.rewindOnResumeSeconds) || 0;
       if (rewind > 0 && position > 0) position = Math.max(0, position - rewind);
+      context.skipResumePosition=position;
       if (Number.isFinite(video.duration) && position > 0) video.currentTime = Math.min(position, Math.max(0, video.duration - .25));
       context.ready = true;updatePlayerModeActions();setPlaybackHealth('Ready',position>0?'Resume point loaded.':'Ready to play.');
       if (playbackContext&&!context.partyGuest) { recordRecent(playbackContext, position, video.duration || 0); scheduleRecentRender(true); }
@@ -923,18 +973,18 @@ async function startPlayback(file, playbackContext = null) {
     listen('canplay',()=>{clearBuffer();updatePlayerModeActions();if(active===context&&context.started&&!video.paused)setPlaybackHealth('Playing','Stream is ready.');});
     listen('enterpictureinpicture',()=>{updatePlayerModeActions();void refreshWakeLockForPlayback(context);});
     listen('leavepictureinpicture',()=>{updatePlayerModeActions();void refreshWakeLockForPlayback(context);});
-    listen('timeupdate', () => { if (active !== context || !context.ready) return;checkAudio();if(context.recovering||context.audioFailureHandled&&!context.audioConfirmed&&context.audioCheck.state!=='decoded')return; if (Math.abs(video.currentTime - context.lastTime) > .2) { context.lastTime = video.currentTime; clearBuffer(); } updateNextEpisodePrompt(context); if(video.paused)updatePauseCard(context); });
+    listen('timeupdate', () => { if (active !== context || !context.ready) return;checkAudio();if(context.recovering||context.audioFailureHandled&&!context.audioConfirmed&&context.audioCheck.state!=='decoded')return; if (Math.abs(video.currentTime - context.lastTime) > .2) { context.lastTime = video.currentTime; clearBuffer(); } updateNextEpisodePrompt(context); if(video.paused)updatePauseCard(context); updateEpisodeSkip(context,true); });
     for(const name of ['seeking','seeked','pause','volumechange'])listen(name,checkAudio);
     listen('waiting', armBuffer); listen('stalled',()=>{setPlaybackHealth('Stalled','The browser reports that data stopped arriving.');armBuffer();});
-    listen('pause', () => { if(active===context){tickKidUsage(context,true);trakt.paused(context);} if (active === context && !context.recovering) { clearTimeout(context.healthyTimer);releaseWakeLock(); if(!stillWatchingPromptActive&&!video.ended)clearStillWatchingTimer(); saveProgress(context); if(stillWatchingPromptActive){hidePauseCard();setPlaybackHealth('Still watching?','Tap Keep watching to continue.');}else if(!$('kid-limit-dialog').open){setPlaybackHealth('Paused','Playback is paused.');updatePauseCard(context);} } });
-    listen('seeking', () => { if(active===context)updatePlayerVersionActions(); });
+    listen('pause', () => { if(active===context)hideEpisodeSkip();if(active===context){tickKidUsage(context,true);trakt.paused(context);} if (active === context && !context.recovering) { clearTimeout(context.healthyTimer);releaseWakeLock(); if(!stillWatchingPromptActive&&!video.ended)clearStillWatchingTimer(); saveProgress(context); if(stillWatchingPromptActive){hidePauseCard();setPlaybackHealth('Still watching?','Tap Keep watching to continue.');}else if(!$('kid-limit-dialog').open){setPlaybackHealth('Paused','Playback is paused.');updatePauseCard(context);} } });
+    listen('seeking', () => { if(active===context){context.skipSeekPosition=video.currentTime;hideEpisodeSkip();updatePlayerVersionActions();} });
     listen('seeked', () => {
       if(active!==context)return;
-      updatePlayerVersionActions();
+      updatePlayerVersionActions();updateEpisodeSkip(context);
       if(context.ready&&context.started)saveProgress(context);
     });
     listen('ended', async () => {
-      if (active !== context) return; tickKidUsage(context,true);trakt.stopped(context,true); clearBuffer(); hidePauseCard(); void saveProgress(context);
+      if (active !== context) return; hideEpisodeSkip();tickKidUsage(context,true);trakt.stopped(context,true); clearBuffer(); hidePauseCard(); void saveProgress(context);
       context.nextEnded=true;markPlaybackCompleted(context);
       clearTimeout(context.healthyTimer);setPlaybackHealth('Finished','Playback completed.');await releaseWakeLock();
       if(active!==context)return;
@@ -943,7 +993,7 @@ async function startPlayback(file, playbackContext = null) {
       else{context.nextPromptActive=true;renderUpNextCard(context,{ended:true});text('player-message','Finished');}
     });
     listen('error', async () => {
-      if (active !== context || context.diagnosing) return; hideResumeOverlay(); context.diagnosing = true; clearBuffer();clearTimeout(context.startupTimer);
+      if (active !== context || context.diagnosing) return; hideEpisodeSkip();hideResumeOverlay(); context.diagnosing = true; clearBuffer();clearTimeout(context.startupTimer);
       setPlaybackHealth('Playback error','Diagnosing the failed stream…');const diagnosis = await diagnosePlaybackFailure(context.mediaUrl, video.error?.code);
       if (active !== context || generation !== playGeneration) return;
       if (diagnosis.kind !== 'cancelled') { await recover('error',diagnosis); return; }
@@ -952,7 +1002,7 @@ async function startPlayback(file, playbackContext = null) {
     context.timer=setInterval(()=>{if(active===context&&!video.paused)saveProgress(context);},10000);
     context.startupTimer=setTimeout(()=>{if(active===context&&!context.started){hideResumeOverlay();void recover('startup',{message:'This stream did not start within 25 seconds.'});}},INITIAL_MEDIA_TIMEOUT_MS);
     video.src=context.mediaUrl;video.load();return true;
-  } catch (error) { if (generation===playGeneration) {hideResumeOverlay();} if (generation===playGeneration) {setPlaybackHealth('Could not start',error.message);text('player-message',error.message,true);} return false; }
+  } catch (error) { if (generation===playGeneration) {hideResumeOverlay();} if (generation===playGeneration) {const message=error?.name==='TimeoutError'?'TorBox took too long to provide a playback link. Try again.':error.message;setPlaybackHealth('Could not start',message);text('player-message',message,true);} return false; }
 }
 $('play-next-now').addEventListener('click',()=>{if(active&&queuedNext(active))void openNextEpisode(active,{fromEnded:active.nextEnded===true||active.video?.ended===true});});
 $('watch-credits').addEventListener('click',()=>{
@@ -1198,6 +1248,8 @@ function loadSettingsForm(){
   $('setting-next-up-limit').value=String(settings.nextUpLimit);
   $('setting-search-history-limit').value=String(settings.searchHistoryLimit);
   $('setting-auto-next').checked=settings.autoNext;
+  $('setting-skip-recap').value=settings.skipRecap;
+  $('setting-skip-intro').value=settings.skipIntro;
   $('setting-auto-recovery').checked=settings.autoRecovery;
   $('setting-pause-overlay').checked=settings.pauseOverlay;
   $('setting-drive-watch-only').checked=settings.driveWatchOnly;
@@ -1238,6 +1290,8 @@ $('settings-form').addEventListener('submit',event=>{
     bufferSeconds:Number($('setting-buffer').value),
     recentLimit:Number($('setting-recent-limit').value),
     autoNext:$('setting-auto-next').checked,
+    skipRecap:$('setting-skip-recap').value,
+    skipIntro:$('setting-skip-intro').value,
     autoNextDelaySeconds:Number($('setting-auto-next-delay').value),
     creditsLeadSeconds:Number($('setting-credits-lead').value),
     autoRecovery:$('setting-auto-recovery').checked,
@@ -1265,9 +1319,9 @@ $('settings-form').addEventListener('submit',event=>{
     autoLearnSources:$('setting-auto-learn-sources').checked
   });
   try{sessionStorage.setItem('tw-source-resolution',$('setting-resolution').value)}catch{}
-  applyInterfaceMode();loadKidSettings();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();if(active?.video){active.video.playbackRate=getSettings().playbackRate;if(active.video.paused)updatePauseCard(active);else hidePauseCard();setHealthSource(active);setPlaybackHealth(active.video.paused?'Paused':'Playing','Settings updated.');} text('settings-message','Saved.');
+  applyInterfaceMode();loadKidSettings();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();if(active?.video){active.video.playbackRate=getSettings().playbackRate;if(active.video.paused)updatePauseCard(active);else hidePauseCard();setHealthSource(active);setPlaybackHealth(active.video.paused?'Paused':'Playing','Settings updated.');} loadEpisodeSkip(active);updateEpisodeSkip(active);text('settings-message','Saved.');
 });
-$('reset-settings').addEventListener('click',()=>{resetSettings();try{sessionStorage.removeItem('tw-source-resolution')}catch{}applyInterfaceMode();loadSettingsForm();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();});
+$('reset-settings').addEventListener('click',()=>{resetSettings();try{sessionStorage.removeItem('tw-source-resolution')}catch{}applyInterfaceMode();loadSettingsForm();renderRecent();discoveryUI.settingsChanged();resetStillWatchingTimer();updateEpisodeSkip(active);});
 $('kid-reset-allowance').addEventListener('click',()=>{resetKidAllowance(viewer);loadKidSettings();applyInterfaceMode();text('settings-message','Kid allowance reset.');});
 function openParentPinChange(){
   const existing=hasParentPin();$('parent-pin-change-title').textContent=existing?'Change Parent PIN':'Set Parent PIN';
@@ -1307,7 +1361,6 @@ $('party-lobby-leave').addEventListener('click',async()=>{
 });
 window.addEventListener('watch-party-start',()=>{resetNextEpisodeState(active,{abortPreparation:true});});
 discoveryUI = createDiscoveryUI({ api, play: startPlayback, guard: ensureTorBoxReady, resumeActivity:{ show:showResumeOverlay, update:updateResumeOverlay, hide:hideResumeOverlay } });
-if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
 window.addEventListener('sports-playback-start',()=>{void stopPlayback();if($('player').open)$('player').close();});
 window.addEventListener('games-playback-start',()=>{void stopPlayback();if($('player').open)$('player').close();for(const id of ['title-dialog','source-dialog','quick-actions-dialog'])if($(id).open)$(id).close();});
 bootstrap();

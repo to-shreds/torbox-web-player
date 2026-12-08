@@ -105,6 +105,7 @@ const publicFiles = new Map([
   ['/playback-errors.js', ['playback-errors.js', 'text/javascript; charset=utf-8']],
   ['/discover.js', ['discover.js', 'text/javascript; charset=utf-8']],
   ['/ai-discovery.js', ['ai-discovery.js', 'text/javascript; charset=utf-8']],
+  ['/ai-catalog.js', ['ai-catalog.js', 'text/javascript; charset=utf-8']],
   ['/source-client.js', ['source-client.js', 'text/javascript; charset=utf-8']],
   ['/discover.css', ['discover.css', 'text/css; charset=utf-8']],
   ['/password.js', ['password.js', 'text/javascript; charset=utf-8']],
@@ -120,7 +121,7 @@ function bearerId(request) {
   return match ? match[1] : '';
 }
 async function body(request, maxBytes = 8192) {
-  if (request.headers['content-type']?.split(';')[0] !== 'application/json') throw new AppError('JSON_REQUIRED', 'Send a JSON request.', 415);
+  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') throw new AppError('JSON_REQUIRED', 'Send a JSON request.', 415);
   const chunks = []; let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
@@ -285,13 +286,15 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
     response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' https://images.metahub.space https://image.tmdb.org https://m.media-amazon.com; media-src 'self' https://torbox.app https://*.torbox.app https://*.tb-cdn.cx https://*.tb-cdn.io https://*.tb-cdn.pw https://*.tb-cdn.sh https://*.tb-cdn.st https://*.tb-cdn.to https://*.tb-cdn.earth; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     if (production) response.setHeader('Strict-Transport-Security', 'max-age=31536000');
     try {
-      const url = new URL(request.url || '/', origin), path = url.pathname, method = request.method;
+      let url;
+      try { url = new URL(request.url || '/', origin); } catch { throw new AppError('BAD_REQUEST', 'This request address could not be read.', 400); }
+      const path = url.pathname, method = request.method, readMethod = method === 'GET' || method === 'HEAD';
       const corsAllowed = applyCors(request, response);
       if (method === 'OPTIONS') {
         if (!corsAllowed) throw new AppError('BAD_ORIGIN', 'This frontend is not allowed to use the private API.', 403);
         response.statusCode = 204; response.end(); return;
       }
-      if (method === 'GET' && path === '/healthz') return json(response, 200, { ok: true, version: '1.2.12', stage: 'catalog-first-preview' });
+      if (readMethod && path === '/healthz') return json(response, 200, { ok: true, version: '1.2.12', stage: 'catalog-first-preview' });
       if (method === 'GET' && path === '/relay/health') {
         if(!corsAllowed)throw new AppError('BAD_ORIGIN','This frontend is not allowed to use the TorBox bridge.',403);
         response.setHeader('X-TorBox-Bridge','render');
@@ -302,13 +305,13 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         const relayed=await torboxRelayRequest(request,url,{fetchFn:discoveryFetch,backend:'render'});
         return sendRelay(response,relayed);
       }
-      if (method === 'GET' && path === '/robots.txt') { response.writeHead(200, { 'Content-Type': 'text/plain' }); return response.end('User-agent: *\nDisallow: /\n'); }
+      if (readMethod && path === '/robots.txt') { response.writeHead(200, { 'Content-Type': 'text/plain' }); return response.end('User-agent: *\nDisallow: /\n'); }
       // Public ROMs are flat, explicitly named files. Never resolve caller paths.
-      if (method === 'GET' && /^\/roms\/[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.nes$/i.test(path)) {
+      if (readMethod && /^\/roms\/[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.nes$/i.test(path)) {
         try { const data=await readFile(join(root,'public','roms',path.slice('/roms/'.length)));response.setHeader('Content-Type','application/octet-stream');return response.end(data); }
         catch(error) { if(error.code==='ENOENT')throw new AppError('NOT_FOUND','That game file was not found.',404);throw error; }
       }
-      if (method === 'GET' && publicFiles.has(path)) {
+      if (readMethod && publicFiles.has(path)) {
         const [filename, type] = publicFiles.get(path);
         if(filename==='index.html'){const html=await readFile(join(root,'public',filename),'utf8');const csp=html.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/)?.[1];if(csp)response.setHeader('Content-Security-Policy',csp+"; frame-ancestors 'none'");response.setHeader('Content-Type',type);return response.end(html);}
         if(filename==='sports-player.html'||filename==='dos-player.html'||filename==='games-web/skifree/index.html'||filename==='games-web/retro-vault/index.html'){
@@ -656,7 +659,10 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
       if (response.destroyed) return;
       if (response.headersSent) return response.end();
       if (error instanceof AppError || error instanceof SourceLookupError) return json(response, error.status, { error: error.code, message: error.message });
-      console.error(JSON.stringify({ event: 'request_failed', code: 'INTERNAL_ERROR' }));
+      // Route and first stack frame only: never request data, URLs or credentials.
+      const route = request.url?.startsWith('/api/') ? request.url.split('?')[0].slice(0, 80) : 'other';
+      const where = typeof error?.stack === 'string' ? (error.stack.split('\n').find(line => line.trim().startsWith('at ')) || '').trim().slice(0, 200) : '';
+      console.error(JSON.stringify({ event: 'request_failed', code: 'INTERNAL_ERROR', route, name: typeof error?.name === 'string' ? error.name.slice(0, 60) : 'unknown', where }));
       json(response, 500, { error: 'INTERNAL_ERROR', message: 'The server could not complete this request. Please try again.' });
     }
   });

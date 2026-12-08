@@ -4,6 +4,8 @@ export const DEFAULT_SETTINGS=Object.freeze({
   resolution:'auto',
   resumeRewindSeconds:10,
   autoNext:true,
+  skipRecap:'off',
+  skipIntro:'off',
   autoNextDelaySeconds:8,
   creditsLeadSeconds:45,
   autoRecovery:true,
@@ -35,6 +37,7 @@ export const DEFAULT_SETTINGS=Object.freeze({
   showPlaybackHealth:true,
   autoLearnSources:true
 });
+const skipModes=new Set(['off','button','auto']);
 const interfaceModes=new Set(['simple','full']);
 const resolutions=new Set(['auto','480p','720p','1080p','2160p']);
 const rewind=new Set([0,5,10,15,30]);
@@ -62,6 +65,8 @@ export function normalizeSettings(raw){
     resolution:resolutions.has(s.resolution)?s.resolution:DEFAULT_SETTINGS.resolution,
     resumeRewindSeconds:rewind.has(Number(s.resumeRewindSeconds))?Number(s.resumeRewindSeconds):DEFAULT_SETTINGS.resumeRewindSeconds,
     autoNext:s.autoNext!==false,
+    skipRecap:skipModes.has(s.skipRecap)?s.skipRecap:DEFAULT_SETTINGS.skipRecap,
+    skipIntro:skipModes.has(s.skipIntro)?s.skipIntro:DEFAULT_SETTINGS.skipIntro,
     autoNextDelaySeconds:nextDelay.has(Number(s.autoNextDelaySeconds))?Number(s.autoNextDelaySeconds):DEFAULT_SETTINGS.autoNextDelaySeconds,
     creditsLeadSeconds:creditsLead.has(Number(s.creditsLeadSeconds))?Number(s.creditsLeadSeconds):DEFAULT_SETTINGS.creditsLeadSeconds,
     autoRecovery:s.autoRecovery!==false,

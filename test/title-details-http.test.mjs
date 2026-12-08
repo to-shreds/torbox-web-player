@@ -135,5 +135,5 @@ test('served HTML CSP permits the exact rating providers and AI endpoint while s
   assert.ok(!directives['frame-src'].some(origin => origin.includes('youtube')));
   const apiPolicy = (await call(similarPath)).headers.get('content-security-policy');
   assert.ok(apiPolicy.includes("connect-src 'self';"));
-  assert.ok(!apiPolicy.includes('omdbapi.com') && !apiPolicy.includes('wikidata.org') && !apiPolicy.includes('stremio-web-ai.vercel.app'));
+  assert.ok(!apiPolicy.includes('omdbapi.com') && !apiPolicy.includes('wikidata.org') && !apiPolicy.includes('stremio-web-ai.vercel.app') && !apiPolicy.includes('api.introdb.app'));
 });

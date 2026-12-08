@@ -38,10 +38,15 @@ jobs:
           cp -a main-src/public/. site/key/
       - name: Configure Pages
         uses: actions/configure-pages@v5
+      # A per-attempt artifact name lets "Re-run failed jobs" redeploy without
+      # colliding with the earlier attempt's github-pages artifact.
       - name: Upload combined frontend
         uses: actions/upload-pages-artifact@v4
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}

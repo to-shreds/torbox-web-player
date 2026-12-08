@@ -5,6 +5,15 @@
   "functions": {
     "api/discover.js": {
       "maxDuration": 60
+    },
+    "api/episode-segments.js": {
+      "maxDuration": 10
+    },
+    "api/openrouter.js": {
+      "maxDuration": 24
+    },
+    "api/diagnostic.js": {
+      "maxDuration": 120
     }
   }
 }

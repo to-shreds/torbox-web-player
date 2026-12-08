@@ -65,7 +65,10 @@ export class PlaybackPreparationCache {
     let row=this.rows.get(key);
     if(row && row.until<=this.now()){this.delete(key);row=null;}
     if(!row){
-      while(this.rows.size>=this.maxEntries)this.delete(this.rows.keys().next().value);
+      while(this.rows.size>=this.maxEntries){
+        let victim=null;for(const [candidate,entry] of this.rows)if(!entry.waiters){victim=candidate;break;}
+        this.delete(victim??this.rows.keys().next().value);
+      }
       const controller=new AbortController();row={controller,finished:false,background:false,waiters:0,until:this.now()+this.ttlMs};
       const current=row;
       row.promise=Promise.resolve().then(()=>load(controller.signal)).then(value=>{
@@ -83,4 +86,57 @@ export class PlaybackPreparationCache {
       row.promise.then(value=>{release();if(signal.aborted)stop();else resolve(value);},error=>{release();reject(error);});
     });
   }
+}
+
+const episodeSegmentCache=new Map();
+const SEGMENT_LIMITS={recap:480,intro:300};
+export function episodeSegmentIdentity(current){
+  if(current?.type!=='series'||typeof current.id!=='string'||!/^tt[0-9]{7,8}$/.test(current.id)||!Number.isInteger(current.season)||current.season<1||!Number.isInteger(current.episode)||current.episode<1)return null;
+  return {id:current.id,season:current.season,episode:current.episode};
+}
+function exactEpisode(payload,identity){
+  return !!identity&&payload?.imdb_id===identity.id&&payload?.season===identity.season&&payload?.episode===identity.episode&&payload?.media_type==='tv'&&payload?.is_movie===false;
+}
+export function normalizeEpisodeSegments(payload,identity){
+  if(!exactEpisode(payload,identity))return [];
+  return ['recap','intro'].flatMap(type=>{
+    const row=payload[type],start=row?.start_sec,end=row?.end_sec;
+    if(payload['no_'+type]===true||!Number.isFinite(start)||!Number.isFinite(end)||start<0||end-start<5||end-start>SEGMENT_LIMITS[type]||end>900)return [];
+    const confident=Number.isFinite(row.confidence)&&row.confidence>=.85&&row.confidence<=1&&Number.isInteger(row.submission_count)&&row.submission_count>=2;
+    return [{type,start,end,confident}];
+  }).sort((a,b)=>a.start-b.start||a.end-b.end);
+}
+export async function fetchEpisodeSegments(current,{signal,fetcher=globalThis.fetch}={}){
+  const identity=episodeSegmentIdentity(current);
+  if(!identity||signal?.aborted)return [];
+  const key=identity.id+':'+identity.season+':'+identity.episode;
+  const cached=episodeSegmentCache.get(key);
+  if(cached&&Date.now()-cached.at<30*60*1000)return cached.segments;
+  try{
+    const url=new URL('https://stremio-web-ai.vercel.app/api/episode-segments');
+    url.search=new URLSearchParams({imdb_id:identity.id,season:String(identity.season),episode:String(identity.episode)}).toString();
+    const timeout=AbortSignal.timeout(5500);
+    const result=await fetcher(url.href,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:signal?AbortSignal.any([signal,timeout]):timeout});
+    if(!result.ok||signal?.aborted)return [];
+    const payload=await result.json();
+    if(signal?.aborted||!exactEpisode(payload,identity))return [];
+    const segments=normalizeEpisodeSegments(payload,identity);
+    if(episodeSegmentCache.size>=64)episodeSegmentCache.delete(episodeSegmentCache.keys().next().value);
+    episodeSegmentCache.set(key,{at:Date.now(),segments});
+    return segments;
+  }catch{return [];}
+}
+export function pickEpisodeSegment(segments,settings,time,duration,{allowAuto=false,used=new Set(),resumePosition=0,seekPosition=null}={}){
+  if(!Number.isFinite(time)||!Number.isFinite(duration)||duration<=0)return null;
+  for(const segment of segments){
+    const mode=settings[segment.type==='recap'?'skipRecap':'skipIntro'];
+    if(!['button','auto'].includes(mode)||time<segment.start||time>=segment.end-.4||segment.end>duration-2)continue;
+    // Resume, rewind, late metadata, manual seek and uncertain timing leave an
+    // explicit button rather than taking control of the current episode.
+    const resumeInside=resumePosition>0&&resumePosition>=segment.start-.3;
+    const seekInside=Number.isFinite(seekPosition)&&seekPosition>=segment.start-.3&&seekPosition<segment.end;
+    const auto=mode==='auto'&&segment.confident&&allowAuto&&!used.has(segment.type)&&!resumeInside&&!seekInside&&time<=segment.start+3;
+    return {...segment,auto};
+  }
+  return null;
 }

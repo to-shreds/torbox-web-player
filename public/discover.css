@@ -223,3 +223,26 @@ main{max-width:1160px;padding:1rem clamp(.8rem,3vw,2rem) 3rem}.workspace-bar{dis
 
 /* AI discovery remains separate from ordinary search and playback. */
 .discover-search-row{display:flex;align-items:center;gap:.55rem}.discover-search-row .global-search{flex:1;min-width:0}.discover-search-row #open-ai{flex:0 0 auto;min-height:48px;white-space:nowrap;border-color:#406b83;background:#152b3c;color:#d5ecf9;border-radius:12px;padding:.55rem .95rem}.kid-mode #open-ai,.kid-mode #ai-similar,.kid-mode #ai-settings{display:none!important}#ai-dialog{width:min(900px,96vw);max-height:92dvh;padding:1rem;overflow:auto}#ai-dialog .dialog-bar{top:-1rem}.ai-intro,.ai-answer{font-size:.85rem;line-height:1.5}.ai-form{display:grid;gap:.65rem}.ai-form textarea{width:100%;min-height:84px;resize:vertical;padding:.7rem;border:1px solid #34455b;border-radius:9px;background:#0e151f;color:inherit;font:inherit}.ai-form label{font-size:.8rem}.ai-chips,.ai-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}.ai-chips button{min-height:38px;font-size:.72rem;border-radius:18px}.ai-actions button{min-height:42px}.ai-grid{margin-top:.7rem}.ai-result{min-width:0}.ai-result .poster-card{width:100%}.ai-reason{font-size:.72rem;line-height:1.35;color:#aebdcd;margin:.35rem 0 .8rem;overflow-wrap:anywhere}.ai-usage{font-size:.72rem;overflow-wrap:anywhere}#ai-status{font-size:.82rem;min-height:1.1rem}#ai-similar{margin-top:.45rem;font-size:.78rem;min-height:36px}@media(max-width:620px){#ai-dialog{padding:.7rem;width:100vw;max-height:96dvh}.ai-reason{font-size:.67rem}.discover-search-row #open-ai{padding:.5rem .7rem}#ai-dialog .dialog-bar{top:-.7rem}}@media(max-height:450px){#ai-dialog{max-height:100dvh}.ai-grid{grid-template-columns:repeat(auto-fill,minmax(90px,1fr))}}
+
+/* Episode control remains within the app fullscreen shell. */
+.episode-skip-button{position:absolute;z-index:17;right:max(.75rem,env(safe-area-inset-right));bottom:max(3.4rem,calc(env(safe-area-inset-bottom) + 3rem));min-height:44px;padding:.55rem .9rem;background:rgb(10 16 24/.93);border:1px solid rgb(255 255 255/.65);border-radius:8px;color:white;font-size:.88rem;font-weight:700;box-shadow:0 3px 12px rgb(0 0 0/.6)}
+.episode-skip-button:hover,.episode-skip-button:focus-visible{background:#263b4b}
+
+/* The conversation scrolls independently; the reply composer stays reachable. */
+#ai-dialog[open]{display:flex;flex-direction:column;gap:.55rem;overflow:hidden;max-height:92dvh}
+#ai-dialog .dialog-bar{position:static;flex:none;margin:0;padding-bottom:.25rem}
+#ai-dialog .dialog-actions{display:flex;align-items:center;gap:.4rem}
+#ai-new-chat{font-size:.8rem;white-space:nowrap;min-height:36px}
+.ai-thread{min-height:0;overflow:auto;overscroll-behavior:contain;flex:1 1 auto;scrollbar-width:thin}
+.ai-exchange{padding:.35rem 0 .65rem;border-bottom:1px solid #34455b;margin-bottom:.45rem}
+.ai-user-message{background:#20384b;border-radius:.75rem .75rem .15rem .75rem;width:fit-content;max-width:90%;margin:.35rem 0 .45rem auto;padding:.45rem .65rem;font-size:.84rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ai-exchange .ai-answer{margin:.45rem 0;overflow-wrap:anywhere;white-space:pre-wrap}
+.ai-exchange details summary{font-size:.8rem;color:#aebdcd;cursor:pointer;padding:.35rem 0}
+#ai-form{flex:none;gap:.35rem;padding-top:.4rem;border-top:1px solid #34455b}
+#ai-form textarea{min-height:54px;max-height:20dvh;padding:.5rem;resize:none}
+#ai-status{margin:0;flex:1 1 125px;min-height:0;overflow-wrap:anywhere}
+#ai-chips[hidden],#ai-intro[hidden],#ai-current[hidden],#ai-new-chat[hidden]{display:none!important}
+@media(max-width:620px){#ai-dialog[open]{max-height:96dvh}.ai-thread{padding-right:.1rem}}
+@media(max-height:450px){#ai-dialog[open]{max-height:100dvh;gap:.2rem;padding:.35rem}.ai-form textarea{min-height:42px!important}.ai-chips button{min-height:30px}.ai-actions button{min-height:34px}#ai-form{gap:.2rem}}
+
+#ai-choices:empty{display:none}#ai-choices{margin:.4rem 0 .65rem}#ai-choices button{white-space:normal;text-align:left}#ai-answer,.ai-exchange .ai-answer{white-space:pre-wrap;overflow-wrap:anywhere}

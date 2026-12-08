@@ -1,0 +1,77 @@
+name: Recover tested Pages publication
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/pages-recovery.yml']
+  workflow_dispatch:
+    inputs:
+      tested_run:
+        description: Completed Pages run with a successful verify job
+        required: true
+        default: '47618299376'
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  publish-tested:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Verify the previous test result and unchanged website tree
+        id: checked
+        uses: actions/github-script@v8
+        env:
+          TESTED_RUN: ${{ inputs.tested_run || '47618299376' }}
+        with:
+          script: |
+            const id = process.env.TESTED_RUN;
+            if (!/^\d+$/.test(id)) throw new Error('Invalid run ID');
+            const repo = context.repo;
+            const {data: run} = await github.rest.actions.getWorkflowRun({...repo, run_id: Number(id)});
+            if (run.status !== 'completed' || run.head_branch !== 'main' || run.path !== '.github/workflows/pages.yml') {
+              throw new Error('Expected a completed main-branch Pages run');
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRun, {...repo, run_id: Number(id), filter: 'latest', per_page: 100});
+            if (!jobs.some(job => job.name === 'verify / verify' && job.conclusion === 'success')) {
+              throw new Error('Full production verification did not pass');
+            }
+            async function publicTree(sha) {
+              const {data: commit} = await github.rest.git.getCommit({...repo, commit_sha: sha});
+              const {data: tree} = await github.rest.git.getTree({...repo, tree_sha: commit.tree.sha});
+              const entry = tree.tree.find(row => row.path === 'public' && row.type === 'tree');
+              if (!entry) throw new Error('Website source missing');
+              return entry.sha;
+            }
+            const {data: main} = await github.rest.git.getRef({...repo, ref: 'heads/main'});
+            if (await publicTree(run.head_sha) !== await publicTree(main.object.sha)) {
+              throw new Error('Website changed since the verified run; run full checks first');
+            }
+            core.setOutput('source', run.head_sha);
+            core.info('Publishing unchanged website from verified run ' + id + ' at ' + run.head_sha);
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.checked.outputs.source }}
+          path: main-src
+      - name: Assemble the verified root and key pages
+        run: |
+          mkdir -p site/key
+          cp -a main-src/public/. site/
+          cp -a main-src/public/. site/key/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          name: github-pages-recovery-${{ github.run_attempt }}
+          path: site
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-recovery-${{ github.run_attempt }}

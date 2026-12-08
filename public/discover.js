@@ -1,13 +1,13 @@
-import { createAiDiscovery } from './ai-discovery.js?v=release-1.2.24-ai-no-code.1';
+import { createAiDiscovery } from './ai-discovery.js?v=release-1.2.30-reliability.1';
 import { getKidProfile } from './parental-controls.js?v=release-1.2.8-party.1';
-import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCounter } from './playback-lifecycle.js?v=release-1.2.16-details.1';
+import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCounter } from './playback-lifecycle.js?v=release-1.2.30-reliability.1';
 import { createTrailerLink, addPosterRating, mountTitleExtras, refreshPosterRatings } from './title-details.js?v=release-1.2.16-details.1';
 import { loadPublicSources, browserContainerHints, sourceHints, preparedSourceCompatibility } from './source-client.js?v=release-1.2.8-party.1';
-import { getSettings, updateSettings } from './settings.js?v=release-1.2.8-party.1';
-import { listRecent, formatResumeTime } from './history.js?v=release-1.2.8-party.1';
+import { getSettings, updateSettings } from './settings.js?v=release-1.2.30-reliability.1';
+import { listRecent, formatResumeTime } from './history.js?v=release-1.2.30-reliability.1';
 import { listWatchlist, isWatchlisted, toggleWatchlist } from './watchlist.js?v=release-1.2.8-party.1';
 import { listSearchHistory, recordSearch, removeSearch } from './search-history.js?v=release-1.2.8-party.1';
-import { applySourceMemory, getTitleQuality, setTitleQuality, setSourceBad, setAudioFeedback } from './source-memory.js?v=release-1.2.8-party.1';
+import { applySourceMemory, getTitleQuality, setTitleQuality, setSourceBad, setAudioFeedback } from './source-memory.js?v=release-1.2.30-reliability.1';
 const $ = id => document.getElementById(id);
 const GB = 1024 ** 3;
 const element = (tag, text = '', className = '') => { const el = document.createElement(tag); if (text) el.textContent = text; if (className) el.className = className; return el; };
@@ -164,6 +164,15 @@ export const NO_CACHED_BROWSER_SOURCE_MESSAGE = 'Sources were found, but no cach
 export const AUTOMATIC_SOURCE_PREPARE_TIMEOUT_MS = 5000;
 export const AUTOMATIC_SOURCE_TOTAL_TIMEOUT_MS = 18000;
 export const AUTOMATIC_SOURCE_CANDIDATES = 8;
+export const WARM_PREPARE_CEILING = 3;
+// Counts requests made in the last windowMs; used to keep warm-ups inside the server's per-minute limit.
+export function createRequestWindow({ now = Date.now, windowMs = 60000, maxRemembered = 32 } = {}) {
+  const times = [];
+  return {
+    note() { times.push(now()); if (times.length > maxRemembered) times.shift(); },
+    count() { const since = now() - windowMs; while (times.length && times[0] <= since) times.shift(); return times.length; }
+  };
+}
 export function isAutomaticCandidateFailure(error) {
   if (['BROWSER_CONTAINER_UNSUPPORTED','BROWSER_AUDIO_UNSUPPORTED','BROWSER_VIDEO_UNSUPPORTED','AUDIO_COMPATIBILITY_UNCONFIRMED','CACHED_SOURCE_NOT_READY','PREPARED_ITEM_MISSING'].includes(error?.code)) return true;
   return error?.code === 'TORBOX_OPERATION_FAILED' && /\bcach(?:e|ed)\b/i.test(error?.message || '');
@@ -381,6 +390,8 @@ function createResolutionSelect(value = getResolution()) {
 export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity }) {
   const playbackActions=new LatestPlaybackAction();
   const preparations=new PlaybackPreparationCache();
+  // Recent preparation requests (Play and warm-up) against the server's per-session limit.
+  const prepareRequests=createRequestWindow();
   const audioDecodeObservable=supportsAudioDecodeCounter(document.createElement('video'));
   const hevcSupport=deviceHevcSupport(document.createElement('video'));
   let closingTitleForPlayback=false;
@@ -488,7 +499,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     addPosterRating(card,meta);
     if(!allowQuickActions)return card;
     const cancel=()=>{if(timer)clearTimeout(timer);timer=null;};
-    card.addEventListener('pointerdown',event=>{if(!getSettings().longPressShortcuts||event.button>0)return;cancel();timer=setTimeout(()=>{longPressed=true;openQuickActions(meta);},550);});
+    card.addEventListener('pointerdown',event=>{longPressed=false;if(!getSettings().longPressShortcuts||event.button>0)return;cancel();timer=setTimeout(()=>{longPressed=true;openQuickActions(meta);},550);});
     for(const name of ['pointerup','pointercancel','pointerleave'])card.addEventListener(name,cancel);
     card.addEventListener('contextmenu',event=>{if(!getSettings().longPressShortcuts)return;event.preventDefault();cancel();longPressed=true;openQuickActions(meta);});
     return card;
@@ -553,6 +564,7 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     const boundedSignal=signal?AbortSignal.any([signal,preparationSignal]):preparationSignal;
     const request=async(path,options,timeoutMs)=>{const timeout=AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,deadline-Date.now())));try{return await api(path,{...options,signal:AbortSignal.any([boundedSignal,timeout])});}catch(error){if((!waitForPreparation||onlyCached)&&(timeout.aborted||preparationSignal.aborted)&&!signal?.aborted)throw automaticBudgetError();throw error;}};
     onProgress?.(onlyCached?'Checking the cached copy in TorBox…':'Sending your selected torrent to TorBox…');
+    prepareRequests.note();
     let result=await request('/api/discover/prepare',{method:'POST',data:{source:source.id,onlyCached}},initialTimeoutMs);
     while(Date.now()<deadline){
       if(boundedSignal.aborted){if(preparationSignal.aborted&&!signal?.aborted)throw automaticBudgetError();throw boundedSignal.reason;}
@@ -634,8 +646,11 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     }
     return prepared;
   }
+  // The server allows a session 8 preparation requests per minute (server.mjs). A warm-up
+  // can try several candidates, so start one only while most of that allowance is unused,
+  // leaving room for the Play the viewer actually chooses.
   function warmPlayback(target){
-    if(!active)return;
+    if(!active||prepareRequests.count()>=WARM_PREPARE_CEILING)return;
     void preparedPlayback(target,getResolution(target)).catch(()=>{});
   }
 
