@@ -1,14 +1,16 @@
 const CACHE_PREFIX='torbox-player:'+self.registration.scope+':';
-const CACHE=CACHE_PREFIX+'release-1.2.29-grounded-discovery.1';
-const BUILD='release-1.2.29-grounded-discovery.1';
+const CACHE=CACHE_PREFIX+'release-1.2.30-reliability.1';
+const BUILD='release-1.2.30-reliability.1';
 const STATIC_BUILD='release-1.2.8-party.1';
+// Modules unchanged since the details release keep that token; SHELL must list the exact URLs pages import.
+const DETAILS_BUILD='release-1.2.16-details.1';
 const RETRO_BUILD='release-1.2.15-retro.1';
 const SHELL=[
   './','./index.html',
-  `./style.css?v=${STATIC_BUILD}`,`./discover.css?v=${BUILD}`,`./boot.js?v=${BUILD}`,`./app.js?v=${BUILD}`,`./trakt.js?v=${BUILD}`,'./trakt-vault.js?v=release-1.2.12-sound.1',`./trakt.css?v=${BUILD}`,
-  `./title-details.js?v=${BUILD}`,`./title-ratings.js?v=${BUILD}`,`./wikidata-ratings.js?v=${BUILD}`,
+  `./style.css?v=${STATIC_BUILD}`,`./discover.css?v=${BUILD}`,`./boot.js?v=${BUILD}`,`./app.js?v=${BUILD}`,`./trakt.js?v=${DETAILS_BUILD}`,'./trakt-vault.js?v=release-1.2.12-sound.1',`./trakt.css?v=${BUILD}`,
+  `./title-details.js?v=${DETAILS_BUILD}`,`./title-ratings.js?v=${DETAILS_BUILD}`,`./wikidata-ratings.js?v=${DETAILS_BUILD}`,
   `./playback-lifecycle.js?v=${BUILD}`,`./runtime.js?v=${STATIC_BUILD}`,`./history.js?v=${BUILD}`,`./settings.js?v=${BUILD}`,`./vault.js?v=${STATIC_BUILD}`,
-  `./watchlist.js?v=${STATIC_BUILD}`,`./search-history.js?v=${STATIC_BUILD}`,`./source-memory.js?v=${STATIC_BUILD}`,`./parental-controls.js?v=${STATIC_BUILD}`,
+  `./watchlist.js?v=${STATIC_BUILD}`,`./search-history.js?v=${STATIC_BUILD}`,`./source-memory.js?v=${BUILD}`,`./parental-controls.js?v=${STATIC_BUILD}`,
   `./device-transfer.js?v=${STATIC_BUILD}`,`./playback-errors.js?v=${STATIC_BUILD}`,`./discover.js?v=${BUILD}`,`./ai-discovery.js?v=${BUILD}`,`./ai-catalog.js?v=${BUILD}`,`./source-client.js?v=${STATIC_BUILD}`,
   `./sports-player.html?v=${STATIC_BUILD}`,`./sports-player.js?v=${STATIC_BUILD}`,`./sports-player.css?v=${STATIC_BUILD}`,`./sports.js?v=${STATIC_BUILD}`,`./sports-core.js?v=${STATIC_BUILD}`,`./sports.css?v=${STATIC_BUILD}`,`./sports-catalog.json?v=${STATIC_BUILD}`,`./hls.min.js?v=${STATIC_BUILD}`,
   `./buffstreams.js?v=${STATIC_BUILD}`,`./buffstreams-ui.js?v=${STATIC_BUILD}`,`./buffstreams-opening.html?v=${STATIC_BUILD}`,`./buffstreams-opening.css?v=${STATIC_BUILD}`,

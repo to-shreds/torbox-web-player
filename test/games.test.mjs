@@ -5,6 +5,13 @@ import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 import {MAX_ROM_BYTES, SUPPORTED_MAPPERS, ENGINE_VERSION, catalogRomPath, cleanGamesCatalog, validateRom, romHash, saveIdentity, makeSaveRecord, validSaveRecord, fetchBytes, createStateStore} from '../public/games-core.js';
 
+// AbortSignal.timeout() timers are unref'd. Node 22's test runner cancels a test whose only
+// pending work is such a timer, so hold a ref'd handle until the awaited timeout settles.
+async function withEventLoopHeld(run) {
+  const hold = setInterval(() => {}, 1000);
+  try { return await run(); } finally { clearInterval(hold); }
+}
+
 function rom({mapper = 0, trainer = false, nes2 = false} = {}) {
   // Original minimal NROM test program, generated here. No third-party ROM.
   const bytes = new Uint8Array(16 + (trainer ? 512 : 0) + 16384 + 8192);
@@ -92,7 +99,7 @@ test('ROM fetching uses no credentials, blocks redirects, applies deadline and b
   await assert.rejects(fetchBytes('/large',{maxBytes:100,fetchFn:async () => new Response(new Uint8Array(101))}),/size limit/);
   await assert.rejects(fetchBytes('/declared-large',{maxBytes:100,fetchFn:async () => new Response(new Uint8Array(20),{headers:{'content-length':'101'}})}),/size limit/);
   await assert.rejects(fetchBytes('/missing',{fetchFn:async () => new Response('',{status:404})}),/missing/);
-  await assert.rejects(fetchBytes('/slow',{timeoutMs:10,fetchFn:(_,options) => new Promise((_,reject) => options.signal.addEventListener('abort',() => reject(options.signal.reason)))}),error => error.name === 'TimeoutError');
+  await withEventLoopHeld(() => assert.rejects(fetchBytes('/slow',{timeoutMs:10,fetchFn:(_,options) => new Promise((_,reject) => options.signal.addEventListener('abort',() => reject(options.signal.reason)))}),error => error.name === 'TimeoutError'));
 });
 
 test('unavailable IndexedDB is a finite error and invalid save keys never open storage',async () => {

@@ -1,3 +1,34 @@
+## Reliability and stress-test hardening (2026-12-08)
+
+Frontend build `release-1.2.30-reliability.1`. Jon asked for a stress test and for legitimate fixes, merged without a further ask. The backend was load-tested locally (concurrent sessions, discovery registration floods, slow and failing upstreams, rate limits): no leaks or hangs, and timeouts and limiters behaved. The changes below fix what the testing and the code review found.
+
+Backend (Render `browser-key-clone` must be redeployed for these to reach users):
+- Requests whose target cannot be parsed now get 400 instead of a logged 500. HEAD works on `/healthz`, `/robots.txt`, `/roms/` and the public files. JSON content types match regardless of case and spacing.
+- `videoId` that is not a string gets 400 `BAD_VIDEO_ID` instead of a TypeError 500. Null file or video rows from TorBox or Cinemeta are skipped instead of crashing.
+- The progress store evicts its least recently saved rows (5000) instead of refusing playback for everyone once full.
+- The discovery source store evicts a session's own oldest unprepared selections (400 per session, 2000 overall) instead of rejecting every household with `SOURCE_CAPACITY`. Selections being prepared are never evicted.
+- Source identity: an episode named after its show (Dexter S01E01 "Dexter") no longer rejects the season's other releases. Episode titles match whole words only. A year inside a movie title (Blade Runner 2049, 1917) is no longer read as the release year. Only real continuations (`E05E06`, `E05-06`) mark multi-episode files. Torznab results for a different episode or season are dropped.
+- A Cinemeta outage during the search suggestion fallback is reported as an error instead of being cached as an empty result.
+- TorBox and Cinemeta error responses have their bodies cancelled so connections are released.
+- Internal error logs now name the API route, error name and first stack frame (no query strings or bodies).
+
+Frontend:
+- Progress saves after a title finished (ended or auto-next) keep it marked completed in Continue Watching.
+- Removed a second, unversioned service worker registration in `app.js` that competed with the versioned one in `boot.js`.
+- The service worker precached `trakt.js`, `title-details.js`, `title-ratings.js` and `wikidata-ratings.js` under the wrong token, so they were never served from cache. SHELL now lists the URLs pages actually import, and a test checks every module.
+- Source memory is parsed once per source list instead of once per source, and the stored blob is capped at 400 titles and 40 sources per title, keeping the most recently used.
+- Background warm-ups stop when 3 preparation requests were made in the last minute, so they cannot use up the server's 8-per-minute limit before the viewer presses Play.
+- The preparation cache no longer evicts a preparation a Play is waiting on.
+- A key that cannot be saved in this browser no longer fails sign-in. Forget-key errors are shown. Invalid guest links are cleared from the address bar so Retry does not loop. A stuck playback-link request reports a timeout in plain words. Long-press state resets on each press.
+
+CI: PR CI runs the Node suite on Node 22 and 24. Two timeout tests that Node 22's runner cancelled now keep the event loop alive while they wait. Pages artifacts are named per run attempt so "Re-run failed jobs" works.
+
+Verification: `npm run check`; Node suite 865 tests (859 pass, 6 optional skips) on Node 22 and 24; browser suites 205 tests (4 Trakt, 14 party, 20 audio, 167 core). New tests in `test/request-hardening.test.mjs`, `test/source-identity-regressions.test.mjs`, `test/frontend-reliability.test.mjs` and `test/discovery-load.test.mjs` fail on the previous code.
+
+Not changed, by decision: open PRs #29 (Games touch controls), #31 (uncached preparation during recovery) and #32 (draft: all-sources browser and external playback) were built on releases 1.2.20 to 1.2.22 and now conflict with main; they change product behaviour and need Jon's call before being rebuilt on 1.2.30. `ai-vercel/` findings were reported to Jon rather than changed, because that project deploys separately and its build runs a paid live smoke test.
+
+---
+
 ## Ask AI: catalog-grounded discovery (2026-12-06)
 
 Build `release-1.2.29-grounded-discovery.1`. User approved interactive discovery, accurate catalog-first factual answers, efficient structured queries and sensible credit use. Exact-title synopsis/cast/runtime/release-year/IMDb-rating requests and recognized generic prompts are handled locally without inference; ambiguous or unavailable catalog data is explicitly distinguished from nonexistent titles. Straightforward type/genre/year/rating/sort queries use a conservative deterministic parser and existing Cinemeta catalog endpoints, with local validation of actual results. Complex requests use a versioned structured response (clarify, answer, recommend, catalog) with optional reply choices; one ordinary inference per turn, bounded context and at most one compact catalog fact object for subjective named-title follow-ups. Model-generated catalog filters are allowlisted/validated on both sides. Semantic recommendations retain exact-title/year/type verification and progressive rendering; basic safe emphasis rendering and longer answers added. No API credentials sent, no new external dependency. TMDB was evaluated but no TMDB credential is configured; its richer discovery is a possible future extension, not implemented. Provider/model/priority settings remain controlled by Project Manager and unchanged. Mistral NeMo remains configured at the live smoke observation; user can choose Luna in manager.
