@@ -151,10 +151,15 @@ export async function callProvider(provider,input,{env=process.env,fetchFn=fetch
 }
 const diagnostic=(error)=>({reason:failureReason(error),...(error?.status?{upstreamStatus:error.status}:{}),...(error?.model?{model:error.model}:{})});
 function discoveryError(code,error){const e=new Error(code);e.diagnostic=diagnostic(error);return e;}
+// Failures where the provider generated nothing, so trying the next paid provider costs nothing extra.
+const UNBILLED=new Set(['NOT_CONFIGURED','NETWORK_ERROR','UPSTREAM_UNAVAILABLE','UPSTREAM_RATE_LIMIT','ACCOUNT_RATE_LIMIT','CREDIT_OR_KEY_LIMIT','PROVIDER_AUTH','MODEL_OR_REQUEST_REJECTED']);
+const unbilled=error=>UNBILLED.has(failureReason(error))||error?.status===429||error?.status>=500;
+// Routing-service errors are reported as fixed codes only, never as free-form text.
+const routingFailure=error=>error?.message==='refused'?'REFUSED':error?.name==='TimeoutError'||error?.name==='AbortError'?'TIMEOUT':/^[a-z0-9_]{1,55}$/i.test(String(error?.message))?String(error.message):'ROUTING_UNAVAILABLE';
 const noFreeRetry=new Set(['NOT_CONFIGURED','ACCOUNT_RATE_LIMIT','CREDIT_OR_KEY_LIMIT','PROVIDER_AUTH','REFUSED','NONZERO_COST']);
 export async function discover(raw,options={}){
-  const input=normalizeInput(raw),{logger=()=>{},order=['openrouter','1min'],rpc=null,...providerOptions}=options;
-  const attempts=[];
+  const input=normalizeInput(raw),{logger=()=>{},order=['openrouter','1min'],rpc=null,maxBilledPaidAttempts=Infinity,onPaidAttempt=()=>{},...providerOptions}=options;
+  const attempts=[];let billedPaid=0;
   const run=async(provider,mode,extra)=>{
     const started=Date.now();
     try{
@@ -164,7 +169,7 @@ export async function discover(raw,options={}){
         try{
           direct=await rpc('openai',{input:{messages:messages(input),maxTokens:Math.min(2600,600+input.count*145),effort:'none',
             format:{type:'json_schema',name:'title_recommendations',schema:schemaFor(input)}}},25000);
-        }catch(error){throw new ProviderFailure(error.message==='refused'?'REFUSED':String(error.message).slice(0,55));}
+        }catch(error){throw new ProviderFailure(routingFailure(error),{status:Number(error?.status)||0});}
         result={...parseSuggestions(direct.text,input.count,input.discoveryVersion),provider,model:direct.model,usage:direct.usage};
       }else result=await callProvider(provider,input,{...providerOptions,...extra});
       attempts.push({provider,model:result.model,outcome:'success',usage:result.usage});
@@ -183,10 +188,14 @@ export async function discover(raw,options={}){
   let latest;
   try{
     for(const provider of chosen){
+      const paid=provider!=='openrouter';
+      // A paid attempt that may have been billed spends this request's paid allowance.
+      if(paid&&billedPaid>=maxBilledPaidAttempts)break;
+      if(paid)onPaidAttempt(provider);
       try{
         const result=await run(provider,provider==='openrouter'?'router':'paid_fallback',{timeoutMs:provider==='openrouter'?budgets[0]:budgets[2]});
         return provider==='openrouter'?result:{...result,fallback:true};
-      }catch(error){latest=error;}
+      }catch(error){latest=error;if(paid&&!unbilled(error))billedPaid++;}
       if(provider==='openrouter'&&(!providerOptions.managedFreeModel||providerOptions.managedFreeModel==='auto')&&!noFreeRetry.has(failureReason(latest))){
         try{return await run('openrouter','free_backup',{alternate:true,excludeModel:latest.model,timeoutMs:budgets[1]});}
         catch(error){latest=error;}
@@ -208,8 +217,35 @@ function sendFailure(res,error){
   if(code==='AI_RATE_LIMITED')res.setHeader('Retry-After','60');
   return res.status(code==='AI_RATE_LIMITED'?429:code==='AI_REFUSED'?422:503).json({error:code,...(error?.diagnostic?{diagnostic:error.diagnostic}:{})});
 }
-export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger=entry=>console.info(JSON.stringify(entry))}={}){
-  const cache=new Map(),inflight=new Map(),requests=[];
+// Sliding one-minute windows keyed by client, with a bounded number of remembered clients.
+function windowLimiter(limit,windowMs=60000,maxKeys=5000){
+  const rows=new Map();
+  return {take(key,at){
+    const times=(rows.get(key)||[]).filter(t=>t>at-windowMs);rows.delete(key);rows.set(key,times);
+    while(rows.size>maxKeys)rows.delete(rows.keys().next().value);
+    if(times.length>=limit)return false;
+    times.push(at);return true;
+  }};
+}
+// Vercel sets these headers itself; a client cannot choose its own address.
+const clientAddress=req=>String(req.headers['x-real-ip']||String(req.headers['x-forwarded-for']||'').split(',')[0]||req.socket?.remoteAddress||'').trim().slice(0,64)||'unknown';
+// Requests without the access token are anonymous: anyone can send the allowed Origin
+// header, so it identifies the website but proves nothing. Limits for them are per
+// address, checked before any outside call, and they get a capped share of paid AI.
+export const LIMITS=Object.freeze({
+  clientRequestsPerMinute:20,anonymousRequestsPerMinute:240,
+  clientAiPerMinute:6,clientInflight:2,anonymousAiPerMinute:20,anonymousInflight:4,
+  tokenAiPerMinute:12,tokenInflight:3,anonymousPaidPerDay:300
+});
+export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger=entry=>console.info(JSON.stringify(entry)),limits=LIMITS}={}){
+  const cache=new Map(),inflight=new Map();
+  const clientRequests=windowLimiter(limits.clientRequestsPerMinute),anonymousRequests=windowLimiter(limits.anonymousRequestsPerMinute);
+  const clientAi=windowLimiter(limits.clientAiPerMinute),anonymousAi=windowLimiter(limits.anonymousAiPerMinute),tokenAi=windowLimiter(limits.tokenAiPerMinute);
+  const running={token:0,anonymous:0,clients:new Map()};
+  const paidToday={day:'',count:0};
+  const paidDay=at=>new Date(at).toISOString().slice(0,10);
+  const anonymousPaidLeft=at=>{if(paidToday.day!==paidDay(at))Object.assign(paidToday,{day:paidDay(at),count:0});return paidToday.count<limits.anonymousPaidPerDay;};
+  const limited=res=>{res.setHeader('Retry-After','15');return res.status(429).json({error:'AI_RATE_LIMITED'});};
   return async function handler(req,res){
     res.setHeader('Cache-Control','no-store');res.setHeader('Vary','Origin');res.setHeader('X-Content-Type-Options','nosniff');
     const origin=req.headers.origin;
@@ -230,6 +266,9 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     catch{return res.status(400).json({error:'INVALID_REQUEST'});}
     // Without central configuration, retain the legacy free-only boundary.
     if(!paidAccess)input.freeOnly=true;
+    const client=clientAddress(req),start=now();
+    // Checked before the policy call so floods cannot load the routing service.
+    if(!paidAccess&&(!clientRequests.take(client,start)||!anonymousRequests.take('all',start)))return limited(res);
     let route={order:['openrouter','1min'],revision:0},rpc=null;
     if(env.ROUTING_SERVICE_TOKEN){
       // Saved browser provider preferences cannot override central policy.
@@ -243,12 +282,25 @@ export function createHandler({env=process.env,fetchFn=fetch,now=Date.now,logger
     const cacheKey=keyFor(JSON.stringify({input,revision:route.revision,order:route.order})).toString('hex'),at=now(),old=cache.get(cacheKey);
     if(old&&old.until>at)return res.status(200).json({...old.value,cached:true,usage:{},cachedFrom:old.value.provider});
     if(inflight.has(cacheKey)){try{return res.status(200).json({...await inflight.get(cacheKey),cached:true,usage:{}})}catch(error){return sendFailure(res,error)}}
-    while(requests.length&&requests[0]<at-60000)requests.shift();
-    if(requests.length>=12||inflight.size>=3){res.setHeader('Retry-After','15');return res.status(429).json({error:'AI_RATE_LIMITED'});}
-    requests.push(at);
-    const task=discover(input,{env,fetchFn,logger,order:route.order,rpc,managedOneMinModel:rpc?route.oneMinModel:'',managedFreeModel:rpc?route.freeModel:'auto',managedOneMinEffort:rpc?route.oneMinEffort:'default'});inflight.set(cacheKey,task);
+    // Token holders have their own allowance, so anonymous traffic cannot lock them out.
+    const mine=running.clients.get(client)||0;
+    if(paidAccess?running.token>=limits.tokenInflight||!tokenAi.take('token',at)
+      :mine>=limits.clientInflight||running.anonymous>=limits.anonymousInflight||!clientAi.take(client,at)||!anonymousAi.take('all',at))return limited(res);
+    let order=route.order,paidOptions={};
+    if(!paidAccess){
+      // At most one paid call that may be billed per anonymous request, and a daily
+      // per-instance ceiling; past it, anonymous requests use free models only.
+      if(!anonymousPaidLeft(at))order=order.filter(provider=>provider==='openrouter');
+      if(route.order.length&&!order.length)return limited(res);
+      paidOptions={maxBilledPaidAttempts:1,onPaidAttempt:()=>{anonymousPaidLeft(now());paidToday.count++;}};
+    }
+    const task=discover(input,{env,fetchFn,logger,order,rpc,...paidOptions,managedOneMinModel:rpc?route.oneMinModel:'',managedFreeModel:rpc?route.freeModel:'auto',managedOneMinEffort:rpc?route.oneMinEffort:'default'});inflight.set(cacheKey,task);
+    if(paidAccess)running.token++;else{running.anonymous++;running.clients.set(client,mine+1);}
     try{const result=await task;if(cache.size>=100)cache.delete(cache.keys().next().value);cache.set(cacheKey,{value:result,until:now()+600000});return res.status(200).json(result);}
     catch(error){return sendFailure(res,error);}
-    finally{inflight.delete(cacheKey);}
+    finally{
+      inflight.delete(cacheKey);
+      if(paidAccess)running.token--;else{running.anonymous--;const left=(running.clients.get(client)||1)-1;if(left)running.clients.set(client,left);else running.clients.delete(client);}
+    }
   };
 }
