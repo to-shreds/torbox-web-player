@@ -1,4 +1,4 @@
-import {localClarification,localCatalogPlan,factIntent,lookupFacts,catalogFact,localFactAnswer,catalogRecommendations,renderAiText} from './ai-catalog.js?v=release-1.2.29-grounded-discovery.1';
+import {localClarification,localCatalogPlan,factIntent,lookupFacts,catalogFact,localFactAnswer,catalogRecommendations,renderAiText} from './ai-catalog.js?v=release-1.2.30-reliability.1';
 export const AI_ENDPOINT='https://stremio-web-ai.vercel.app/api/discover';
 const KEY='torbox-ai-preferences-v1',ACCESS_KEY='torbox-ai-access-v1';
 const DEFAULTS=Object.freeze({enabled:true,count:8,includeHistory:false,includeWatchlist:false,excludeWatched:false});

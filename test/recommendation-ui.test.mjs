@@ -5,6 +5,12 @@ import { recommendSource, automaticSourceOrder, automaticCachedSourceOrder, brow
 import { parseSizeBytes } from '../public/source-client.js';
 import { normalizeIndexRows } from '../lib/source-lookup.mjs';
 
+// AbortSignal.timeout() timers are unref'd. Node 22's test runner cancels a test whose only
+// pending work is such a timer, so hold a ref'd handle until the awaited timeout settles.
+async function withEventLoopHeld(run){
+  const hold=setInterval(()=>{},1000);
+  try{return await run();}finally{clearInterval(hold);}
+}
 const G=1024**3;
 const src=(id,extra={})=>({id,score:0,cached:true,browserFriendly:true,audioRisk:false,resolution:'1080p',size:2*G,...extra});
 
@@ -102,7 +108,7 @@ test('automatic playback advances past a stale TorBox cache result',async()=>{
 test('automatic cached checks share one total timeout budget',async()=>{
   const sources=[1,2,3].map(id=>src(`cached-${id}`,{browserFriendly:true,browserContainer:true,containerStatus:'supported',size:id*G/10}));
   let calls=0;const started=Date.now();
-  await assert.rejects(resolveAutomaticCachedSource(sources,{type:'series'},'auto',{totalTimeoutMs:30,prepare:async(_source,{signal})=>{calls++;await new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}));}}),error=>error.code==='NO_CACHED_BROWSER_SOURCE');
+  await withEventLoopHeld(()=>assert.rejects(resolveAutomaticCachedSource(sources,{type:'series'},'auto',{totalTimeoutMs:30,prepare:async(_source,{signal})=>{calls++;await new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(new Error('aborted')),{once:true}));}}),error=>error.code==='NO_CACHED_BROWSER_SOURCE'));
   assert.ok(Date.now()-started<150);assert.equal(calls,1);
 });
 test('automatic playback stays bounded and never opens the technical source picker',async()=>{

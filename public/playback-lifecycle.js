@@ -65,7 +65,10 @@ export class PlaybackPreparationCache {
     let row=this.rows.get(key);
     if(row && row.until<=this.now()){this.delete(key);row=null;}
     if(!row){
-      while(this.rows.size>=this.maxEntries)this.delete(this.rows.keys().next().value);
+      while(this.rows.size>=this.maxEntries){
+        let victim=null;for(const [candidate,entry] of this.rows)if(!entry.waiters){victim=candidate;break;}
+        this.delete(victim??this.rows.keys().next().value);
+      }
       const controller=new AbortController();row={controller,finished:false,background:false,waiters:0,until:this.now()+this.ttlMs};
       const current=row;
       row.promise=Promise.resolve().then(()=>load(controller.signal)).then(value=>{
