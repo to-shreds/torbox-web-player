@@ -7,11 +7,16 @@ export async function routingCall(token, action, feature, payload = {}, timeout 
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
     body: JSON.stringify({ action, feature, ...payload }),
   });
-  const data = await response.json();
+  let data = null;
+  try { data = await response.json(); }
+  catch (error) {
+    if (error?.name === "TimeoutError" || error?.name === "AbortError") throw error;
+    throw Object.assign(new Error(response.ok ? "routing_invalid_response" : "routing_unavailable"), { status: response.status });
+  }
   if (!response.ok) {
     const reason = typeof data?.error === "string" && /^[a-z0-9_]{1,60}$/i.test(data.error)
       ? data.error : "routing_unavailable";
-    throw new Error(reason);
+    throw Object.assign(new Error(reason), { status: response.status });
   }
   return data;
 }

@@ -2,7 +2,7 @@
 
 Frontend build `release-1.2.30-reliability.1`. Jon asked for a stress test and for legitimate fixes, merged without a further ask. The backend was load-tested locally (concurrent sessions, discovery registration floods, slow and failing upstreams, rate limits): no leaks or hangs, and timeouts and limiters behaved. The changes below fix what the testing and the code review found.
 
-Backend (Render `browser-key-clone` must be redeployed for these to reach users):
+Backend (LIVE on Render: mirror commit `ace004e` on `browser-key-clone`, tree identical to main `ab92497`; deploy `dep-dcbq7u5g1s2s73ad6t50` triggered by API with Jon's approval, build passed 865 tests, live 2026-12-08 06:31 UTC with no runtime errors after start. The push alone did not start a deploy although the service reports auto-deploy on, so trigger deploys by API. Roll back by redeploying `10d66a5`):
 - Requests whose target cannot be parsed now get 400 instead of a logged 500. HEAD works on `/healthz`, `/robots.txt`, `/roms/` and the public files. JSON content types match regardless of case and spacing.
 - `videoId` that is not a string gets 400 `BAD_VIDEO_ID` instead of a TypeError 500. Null file or video rows from TorBox or Cinemeta are skipped instead of crashing.
 - The progress store evicts its least recently saved rows (5000) instead of refusing playback for everyone once full.
@@ -21,11 +21,22 @@ Frontend:
 - The preparation cache no longer evicts a preparation a Play is waiting on.
 - A key that cannot be saved in this browser no longer fails sign-in. Forget-key errors are shown. Invalid guest links are cleared from the address bar so Retry does not loop. A stuck playback-link request reports a timeout in plain words. Long-press state resets on each press.
 
+AI service (`ai-vercel/`, Vercel project `stremio-web-ai`), changed at Jon's request after review. Anyone can send the website's Origin header, so requests without `AI_ACCESS_TOKEN` are treated as anonymous and limited (all limits per instance, in `LIMITS` in `lib/discover.mjs`):
+- Per address (Vercel-set `x-real-ip`/`x-forwarded-for`): 20 requests a minute, checked before the routing-service policy call; 6 AI calls a minute and 2 at once. All anonymous traffic together: 240 requests, 20 AI calls a minute, 4 at once. Token holders have their own 12 a minute and 3 at once, so anonymous floods cannot lock them out.
+- An anonymous request makes at most one paid call that may have been billed: a second paid provider is tried only after a failure where nothing was generated (provider 429/5xx, network, auth, not configured). Token holders keep the full chain.
+- After 300 paid attempts per UTC day per instance, anonymous requests use free models only (429 when the policy has no free provider). Central spending limits in the routing service still apply on top.
+- Routing-service errors reach browsers and reports only as fixed codes (an HTML error page previously leaked into `diagnostic.reason`).
+- The diagnostic `test` action builds a fresh handler each time, so a repeated test calls the provider instead of returning a cached success.
+- The free relay returns 502 for unreadable upstream replies and 400 for malformed client JSON (previously the reverse), and bounds the upstream body.
+Not changed: `episode-segments` still accepts requests without an Origin (fixed upstream, strictly validated, low impact), and every Vercel build still runs the live smoke request.
+
 CI: PR CI runs the Node suite on Node 22 and 24. Two timeout tests that Node 22's runner cancelled now keep the event loop alive while they wait. Pages artifacts are named per run attempt so "Re-run failed jobs" works.
+
+Frontend LIVE: PR #39 squash-merged as `ab92497` (tree identical to tested head `484cc16`); Pages run 47999812630 passed the full release gate and deployed that commit.
 
 Verification: `npm run check`; Node suite 865 tests (859 pass, 6 optional skips) on Node 22 and 24; browser suites 205 tests (4 Trakt, 14 party, 20 audio, 167 core). New tests in `test/request-hardening.test.mjs`, `test/source-identity-regressions.test.mjs`, `test/frontend-reliability.test.mjs` and `test/discovery-load.test.mjs` fail on the previous code.
 
-Not changed, by decision: open PRs #29 (Games touch controls), #31 (uncached preparation during recovery) and #32 (draft: all-sources browser and external playback) were built on releases 1.2.20 to 1.2.22 and now conflict with main; they change product behaviour and need Jon's call before being rebuilt on 1.2.30. `ai-vercel/` findings were reported to Jon rather than changed, because that project deploys separately and its build runs a paid live smoke test.
+Not changed, by decision: open PRs #29 (Games touch controls), #31 (uncached preparation during recovery) and #32 (draft: all-sources browser and external playback) were built on releases 1.2.20 to 1.2.22 and now conflict with main; they change product behaviour and need Jon's call before being rebuilt on 1.2.30.
 
 ---
 

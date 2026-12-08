@@ -3,7 +3,6 @@ import {routingCall} from "../lib/routing-client.mjs";
 const version="managed-ai-controls-v1";
 const safe=s=>typeof s==="string"&&/^[a-zA-Z0-9_.:/ -]{1,160}$/.test(s)?s:null;
 export function createDiagnostic({env=process.env,fetcher=fetch}={}){
- const handler=createHandler({env,fetchFn:fetcher,logger:()=>{}});
  return async(req,res)=>{
   res.setHeader("Cache-Control","no-store");res.setHeader("X-Content-Type-Options","nosniff");
   if(req.method!=="POST")return res.status(405).json({error:"method_not_allowed"});
@@ -18,6 +17,8 @@ export function createDiagnostic({env=process.env,fetcher=fetch}={}){
    if(before.revision!==b.revision)return res.status(409).json({...base,ok:false,reason:"stale_policy"});
    if(!before.order.length)return res.status(200).json({...base,ok:false,skipped:true,reason:"disabled"});
    const out={code:0,value:null,setHeader(){},status(n){this.code=n;return this},json(v){this.value=v;return this},end(){return this}};
+   // A fresh handler has an empty answer cache, so each test really calls a provider.
+   const handler=createHandler({env,fetchFn:fetcher,logger:()=>{}});
    const start=Date.now();
    await handler({method:"POST",headers:{origin:"https://to-shreds.github.io","content-type":"application/json"},body:{query:"A family-friendly animated movie about animals",count:1,freeOnly:false,routingVersion:2}},out);
    const after=await policy(),v=out.value??{},valid=out.code===200&&Array.isArray(v.titles)&&v.titles.length>0;
