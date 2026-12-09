@@ -2,6 +2,7 @@
 import { apiUrl, apiMode, getSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
 export const SOURCE_PATH = '/api/discover/lookup';
 export const MAX_SOURCES = 40;
+export const MAX_MANUAL_SOURCES = 240;
 export function targetOf(input) {
   if (!input || !['movie', 'series'].includes(input.type) || !/^tt[0-9]{5,12}$/.test(input.id || '')) throw new Error('Choose a valid movie or show.');
   const target = { type: input.type, id: input.id };
@@ -111,7 +112,7 @@ export function preparedSourceCompatibility(source = {}, file = {}, declared = {
   return { ...hints, ...(actual.container ? actual : {}), videoCodec, audioCodecs, audioRisk, videoRisk,
     audioCompatible: hints.audioCompatible && !audioRisk, browserFriendly: hints.browserFriendly && !audioRisk && !videoRisk };
 }
-export function normalizeSources(raw) {
+export function normalizeSources(raw, limit = MAX_SOURCES) {
   if (!Array.isArray(raw)) throw new Error('The source provider did not return a source list.');
   const map = new Map();
   for (const item of raw.slice(0, 1000)) {
@@ -141,14 +142,14 @@ export function normalizeSources(raw) {
     const key = `${hash}:${filename}:${fileIdx}`;
     if (!map.has(key)) map.set(key, { ...source, ...sourceHints(source) });
   }
-  return [...map.values()].sort((a, b) => b.score - a.score || (a.size || Infinity) - (b.size || Infinity)).slice(0, MAX_SOURCES);
+  return [...map.values()].sort((a, b) => b.score - a.score || (a.size || Infinity) - (b.size || Infinity)).slice(0, limit);
 }
-export async function loadPublicSources(input, { signal, fetchFn = fetch, api, fast = false, complete = false, refresh = false, withMetadata = false } = {}) {
+export async function loadPublicSources(input, { signal, fetchFn = fetch, api, fast = false, complete = false, refresh = false, all = false, withMetadata = false } = {}) {
   const target = targetOf(input);
   const params = new URLSearchParams({ type: target.type, id: target.id });
   if (target.type === 'series') { params.set('season', target.season); params.set('episode', target.episode); }
-  if(fast)params.set('fast','1');if(complete)params.set('complete','1');if(refresh)params.set('refresh','1');
-  if(api){const data=await api(`${SOURCE_PATH}?${params}`,{signal});const sources=normalizeSources(data?.sources);return withMetadata?{sources,complete:data?.complete!==false}:sources;}
+  if(fast)params.set('fast','1');if(complete)params.set('complete','1');if(refresh)params.set('refresh','1');if(all)params.set('all','1');
+  if(api){const data=await api(`${SOURCE_PATH}?${params}`,{signal});const sources=normalizeSources(data?.sources,all?MAX_MANUAL_SOURCES:MAX_SOURCES);return withMetadata?{sources,complete:data?.complete!==false,limited:data?.limited===true,warning:data?.warning||''}:sources;}
   let response;
   try {
     const token = getSessionToken();
@@ -170,8 +171,8 @@ export async function loadPublicSources(input, { signal, fetchFn = fetch, api, f
     const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
     let data; try { data = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new Error(`The website returned an unreadable source response (HTTP ${response.status}).`); }
     if (!response.ok) throw new Error(cleanText(data?.message, 500) || `Source lookup failed (HTTP ${response.status}). No torrent has been added.`);
-    const sources = normalizeSources(data?.sources);
+    const sources = normalizeSources(data?.sources, all ? MAX_MANUAL_SOURCES : MAX_SOURCES);
     if (!sources.length && Array.isArray(data?.sources) && data.sources.length) throw new Error('The provider returned no supported torrent hashes for this title. No download was started.');
-    return withMetadata?{sources,complete:data?.complete!==false}:sources;
+    return withMetadata?{sources,complete:data?.complete!==false,limited:data?.limited===true,warning:data?.warning||''}:sources;
   } finally { try { if (!response.bodyUsed) await response.body?.cancel(); } catch {} }
 }
