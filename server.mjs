@@ -105,6 +105,8 @@ const publicFiles = new Map([
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json; charset=utf-8']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml; charset=utf-8']],
   ['/playback-errors.js', ['playback-errors.js', 'text/javascript; charset=utf-8']],
+  ['/playback-audio.js', ['playback-audio.js', 'text/javascript; charset=utf-8']],
+  ['/external-playback.js', ['external-playback.js', 'text/javascript; charset=utf-8']],
   ['/discover.js', ['discover.js', 'text/javascript; charset=utf-8']],
   ['/ai-discovery.js', ['ai-discovery.js', 'text/javascript; charset=utf-8']],
   ['/ai-catalog.js', ['ai-catalog.js', 'text/javascript; charset=utf-8']],
@@ -225,7 +227,7 @@ function sendRelay(response,result){
   if(result.retryAfter)response.setHeader('Retry-After',result.retryAfter);
   response.end(Buffer.from(result.body));
 }
-export function createApp({ env = process.env, provider, providerFactory, mediaFetch = fetch, discoveryFetch = fetch, discoveryService, sourceLookupService, driveTransferService, now = Date.now } = {}) {
+export function createApp({ env = process.env, provider, providerFactory, mediaProbeFetch = fetch, discoveryFetch = fetch, discoveryService, sourceLookupService, driveTransferService, now = Date.now } = {}) {
   const production = env.NODE_ENV === 'production';
   const origin = env.PUBLIC_ORIGIN || env.RENDER_EXTERNAL_URL || `http://localhost:${env.PORT || 10000}`;
   const passwordHash = env.HOUSEHOLD_PASSWORD_HASH || '';
@@ -248,7 +250,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
   const loginRate = new Limiter(15, 15 * 60000, now), operationRate = new Limiter(30, 60000, now), progressRate = new Limiter(120, 60000, now), transferCreateRate = new Limiter(6, 60000, now), transferRedeemRate = new Limiter(30, 60000, now);
   let activeLogins = 0;
   const mediaHosts = (env.MEDIA_HOST_SUFFIXES || TORBOX_MEDIA_HOSTS.join(',')).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-  const mediaInspector = new MediaInspector({ fetchFn: mediaFetch, hosts: mediaHosts, now });
+  const mediaInspector = new MediaInspector({ fetchFn: mediaProbeFetch, hosts: mediaHosts, now });
   const inspectionRate = new Limiter(16, 60000, now), conversionCheckRate = new Limiter(2, 60000, now);
   const externalTickets = new MediaTickets(now, { ttlMs: 2 * 3600000, max: 512, perSession: 4 });
   const torbox = provider || new TorBox({ key: env.TORBOX_API_KEY || '', mediaHosts });
@@ -594,7 +596,8 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
             result = { ...result, sources: expanded.slice(0, MAX_MANUAL_SOURCES), limited: result.limited === true || expanded.length > MAX_MANUAL_SOURCES };
           } else if (result.sources?.length > MAX_SOURCES) result = { ...result, sources: result.sources.slice(0, MAX_SOURCES) };
         } else if (path === '/api/discover/sources' && method === 'POST') {
-          const data = await discoveryBody(request, session.guest ? 65536 : 320 * 1024);
+          const expanded = !session.guest && url.searchParams.get('all') === '1';
+          const data = await discoveryBody(request, expanded ? 1024 * 1024 : 65536);
           if (!guestAllows(data.target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);
           result = await activeDiscovery.register(data, session.id, { guest: session.guest === true });
           rememberGuestVideos(result);
@@ -646,14 +649,21 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         parseVideoId(data.videoId);
         if (session.guest && !session.allowedVideos?.has(data.videoId)) throw new AppError('GUEST_FORBIDDEN', 'This file was not selected through the shared title.', 403);
         const progressViewer = session.id + '/' + data.viewer;
-        const external = data.external === true;
+        const external = data.external === true, preview = data.preview === true;
         const partyActive = () => {
           watchParties.prune();
           return [...watchParties.rooms.values()].some(room => room.host.sessionId === session.id);
         };
-        if (external && (session.guest || partyActive())) throw new AppError('EXTERNAL_PLAYBACK_FORBIDDEN', 'External playback is available to signed-in owners outside a watch party.', 403);
-        const intent = external ? null : progress.beginIntent(progressViewer);
+        if ((external || preview || data.candidate) && (session.guest || partyActive())) throw new AppError('EXTERNAL_PLAYBACK_FORBIDDEN', 'This playback action is available to signed-in owners outside a watch party.', 403);
+        if (external && (preview || data.candidate)) throw new AppError('BAD_PLAYBACK_REQUEST', 'This playback request has conflicting options.', 400);
+        const intent = external || preview ? null : progress.beginIntent(progressViewer);
         let stream;
+        const candidateToken = typeof data.candidate === 'string' ? /^\/media\/([A-Za-z0-9_-]{43})$/.exec(data.candidate)?.[1] : null;
+        const candidate = candidateToken && mediaTickets.read(candidateToken, session.id);
+        if (data.candidate != null && (!candidate?.candidate || candidate.videoId !== data.videoId ||
+            candidate.candidate.viewer !== data.viewer || candidate.candidate.expires < now())) {
+          throw new AppError('PLAYBACK_CANDIDATE_EXPIRED', 'This version check expired. Try opening the version again.', 409);
+        }
         if (session.guest) {
           try {
             if (session.partyGuest && partyAccess(session).room.allowAccountKeyInPlayback) {
@@ -671,7 +681,8 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
             }
             throw error;
           }
-        } else stream = await activeProvider.resolveForRelay(data.videoId);
+        } else if (candidate) stream = { ...candidate.candidate, upstreamUrl: candidate.upstreamUrl };
+        else stream = await activeProvider.resolveForRelay(data.videoId);
         const container = browserContainerHints(stream.file);
         if (!external && container.browserUnsupported && typeof data.expectedAsset !== 'string') {
           console.log(JSON.stringify({ event: 'media_playback_rejected', code: 'BROWSER_CONTAINER_UNSUPPORTED', container: container.container }));
@@ -679,7 +690,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         }
         const asset = mediaAssetKey(stream.mediaIdentity);
         if (data.expectedAsset != null && data.expectedAsset !== asset) throw new AppError('PLAYBACK_FILE_CHANGED', 'The selected file changed in TorBox. Choose the version again.', 409);
-        if (!external && !progress.isCurrent(progressViewer, intent)) throw new AppError('PLAYBACK_SUPERSEDED', 'A newer playback request replaced this one.', 409);
+        if (!external && !preview && !progress.isCurrent(progressViewer, intent)) throw new AppError('PLAYBACK_SUPERSEDED', 'A newer playback request replaced this one.', 409);
         if (!sessions.read(sessionToken)) throw new AppError('LOGIN_REQUIRED', 'This session has been revoked.', 401);
         if (external) {
           if (partyActive()) throw new AppError('EXTERNAL_PLAYBACK_FORBIDDEN', 'Leave the watch party before opening an external player.', 403);
@@ -687,9 +698,15 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
           const token = externalTickets.create(session.id, data.videoId, upstream, stream.file);
           return json(response, 200, { fileId: stream.file.id, external: true, mediaUrl: `/media/${token}`, expiresAt: now() + externalTickets.ttlMs });
         }
+        if (preview) {
+          const mediaToken = mediaTickets.create(session.id, data.videoId, stream.upstreamUrl, stream.file,
+            { file: stream.file, viewer: data.viewer, mediaIdentity: stream.mediaIdentity || null, expires: now() + 60000 });
+          return json(response, 200, { candidate: true, file: stream.file, mediaUrl: `/media/${mediaToken}` });
+        }
         if (session.partyGuest && !samePartyMedia(stream.mediaIdentity, partyAccess(session).room.media.identity)) throw new AppError('WATCH_PARTY_MEDIA_MISMATCH', 'The host’s selected file changed. Ask them to create a new watch party.', 409);
         const lease = progress.start(progressViewer, data.videoId, { reset: data.startOver === true, sessionId: session.id });
         const mediaToken = mediaTickets.create(session.id, data.videoId, stream.upstreamUrl, stream.file);
+        if (candidateToken) mediaTickets.revoke(candidateToken);
         const playbackProof = session.guest && !session.partyGuest ? null : watchParties.issuePlayback(session.id, stream.file, stream.mediaIdentity);
         const partyKeyConsent = session.partyGuest && partyAccess(session).room.allowAccountKeyInPlayback;
         return json(response, 200, { file: stream.file, mediaUrl: `/media/${mediaToken}`, mediaIdentity: stream.mediaIdentity || null, playbackProof, delivery: 'direct', conversion: false, exposesTorBoxToken: !session.guest || partyKeyConsent === true, guestSafeLink: session.guest === true && !partyKeyConsent, ...lease });

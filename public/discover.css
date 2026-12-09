@@ -246,3 +246,23 @@ main{max-width:1160px;padding:1rem clamp(.8rem,3vw,2rem) 3rem}.workspace-bar{dis
 @media(max-height:450px){#ai-dialog[open]{max-height:100dvh;gap:.2rem;padding:.35rem}.ai-form textarea{min-height:42px!important}.ai-chips button{min-height:30px}.ai-actions button{min-height:34px}#ai-form{gap:.2rem}}
 
 #ai-choices:empty{display:none}#ai-choices{margin:.4rem 0 .65rem}#ai-choices button{white-space:normal;text-align:left}#ai-answer,.ai-exchange .ai-answer{white-space:pre-wrap;overflow-wrap:anywhere}
+
+.source-filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:.45rem;align-items:end}
+.source-filter-grid label{min-width:0;font-size:.74rem}
+.source-filter-grid input,.source-filter-grid select{width:100%;min-height:37px}
+.source-file-name,.source-evidence,.source-tracks small{display:block;color:#b3c5d5;overflow-wrap:anywhere;margin:.25rem 0}
+.source-tracks{margin-top:.4rem;color:#b3c5d5}
+.source-row-actions button{margin:.15rem .2rem .15rem 0}
+#source-dialog{overflow:auto}
+.player-recovery-actions{position:fixed;left:50%;bottom:max(3.8rem,calc(env(safe-area-inset-bottom) + 2.8rem));z-index:16;transform:translateX(-50%);display:flex;gap:.4rem;flex-wrap:wrap;justify-content:center;width:max-content;max-width:94vw}
+.player-recovery-actions[hidden]{display:none}
+.player-recovery-actions button{font-size:.76rem;min-height:36px}
+#player-recovery-actions #player-more-versions{position:static;transform:none}
+.playback-tools-dialog{width:min(560px,94vw);max-height:88dvh;overflow:auto}
+.playback-tool-actions{display:flex;gap:.55rem;flex-wrap:wrap;align-items:center;margin:.75rem 0}
+.playback-tool-link{display:inline-flex;align-items:center;min-height:42px;padding:.45rem .75rem;border:1px solid #536d85;border-radius:8px;color:#e4f5ff}
+.playback-tool-link[hidden]{display:none}
+.playback-tools-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem}
+.player-version-menu label{min-width:0}
+.player-version-menu select{width:100%}
+@media(max-width:620px){.source-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

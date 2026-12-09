@@ -76,6 +76,7 @@ async function queryCapability(video, mediaCapabilities, track, container) {
     const alternate = ['VP8', 'VP9', 'Opus', 'Vorbis'].includes(track.codec) ? 'webm' : 'mp4';
     const probe = canPlay(video, track.kind + '/' + alternate + '; codecs="' + codec + '"');
     if (direct === 'maybe' || probe === 'probably' || probe === 'maybe') return 'likely';
+    if (track.kind === 'audio' && probe === '' && support === false && canPlay(video, 'audio/' + alternate)) return 'unsupported';
     return probe === '' ? 'uncertain-codec' : 'unknown';
   }
   if (direct === 'maybe') return 'likely';
