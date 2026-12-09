@@ -92,9 +92,10 @@ async function setup(t, rows, { chosenBrowser=browser, android=false } = {}){
     ...(android&&{isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/151.0 Mobile Safari/537.36'}),
     serviceWorkers:'block'});
   const page=await context.newPage(), errors=[];
+  let closing=false;
   page.on('pageerror',error=>errors.push(error.message));
   await context.route('https://**/*',route=>route.abort());
-  await context.route(origin+'/**',async route=>{
+  const handleRoute=async route=>{
     const request=route.request(), url=new URL(request.url());
     if(url.pathname==='/'){
       const html=(await readFile(new URL('../../public/index.html',import.meta.url),'utf8')).replaceAll('https://torbox-web-player-key.onrender.com',origin);
@@ -118,11 +119,12 @@ async function setup(t, rows, { chosenBrowser=browser, android=false } = {}){
       await route.fulfill(replyRange(row,request.headers().range));return;
     }
     await route.fulfill({response});
+  };
+  await context.route(origin+'/**',async route=>{
+    try { await handleRoute(route); } catch (error) { if(!closing)throw error; }
   });
   t.after(async()=>{
-    // A cancelled browser request can leave an in-flight fixture response
-    // during teardown. Playwright should discard it with the context.
-    await context.unrouteAll({behavior:'ignoreErrors'});
+    closing=true;
     await context.close();
     app.server.closeAllConnections();
     await new Promise(resolve=>app.server.close(resolve));
@@ -215,9 +217,11 @@ test('quiet, delayed and silent AAC decode without classifying quiet PCM as an u
 
 test('native track selection chooses English in a multilingual file when the browser exposes AudioTrackList', {timeout:25000},async t=>{
   const tracksBrowser=await chromium.launch(chromiumOptions(['--enable-blink-features=AudioVideoTracks']));
-  t.after(()=>tracksBrowser.close());
   const bilingual=spec(1,'bilingual.mp4');
-  const {page,play}=await setup(t,[bilingual],{chosenBrowser:tracksBrowser});
+  const {page,play}=await setup(t,[bilingual],{chosenBrowser:tracksBrowser}).catch(async error=>{
+    await tracksBrowser.close();throw error;
+  });
+  t.after(()=>tracksBrowser.close());
   const available=await page.evaluate(()=>typeof document.createElement('video').audioTracks?.length==='number');
   if(!available){t.skip('This Chromium build exposes no native audio track selection API even with AudioVideoTracks enabled.');return;}
   await play();await audible(page);
@@ -230,6 +234,7 @@ test('native track selection chooses English in a multilingual file when the bro
   await page.waitForFunction(()=>document.querySelector('video')?.audioTracks[0].enabled&&
     !document.querySelector('video')?.audioTracks[1].enabled);
   const switched=await pcm(page,{seek:5,observeMs:650});
+  t.diagnostic(JSON.stringify({selectedEnglish:chosen,selectedFrench:switched}));
   assert.ok(switched.french>switched.english+15,JSON.stringify(switched));
 });
 
