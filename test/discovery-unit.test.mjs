@@ -263,7 +263,7 @@ test('actual AVI file is rejected before browser playback even when source metad
   const aviItem={...item,files:[{id:7,name:'Fixture.avi',size:100,mimetype:'video/x-msvideo'}]};
   const {discovery:d}=fixture({find:async()=>aviItem,item:async()=>aviItem});
   const id=await registered(d,{target,sources:[{infoHash:HASH,title:'Unknown package'}]});
-  const result=await d.prepare(id,'s');assert.equal(result.state,'browser_unsupported');assert.equal(result.compatibility.container,'avi');assert.match(result.message,/Android Chrome/);
+  const result=await d.prepare(id,'s');assert.equal(result.state,'browser_unsupported');assert.equal(result.compatibility.container,'avi');assert.match(result.message,/named as AVI/);
 });
 test('cached file preflight identifies an exact browser-playable episode without adding the torrent', () => {
   const t={type:'series',season:1,episode:2};

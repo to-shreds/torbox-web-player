@@ -1,4 +1,5 @@
 import { SourceLookup, MultiSourceLookup, SourceLookupError } from './lib/source-lookup.mjs';
+import { MAX_SOURCES, MAX_MANUAL_SOURCES } from './public/source-client.js';
 import { Discovery, discoveryBody } from './lib/discovery.mjs';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -8,6 +9,7 @@ import { Sessions, Limiter, GuestInvites, verifyPassword, validHash } from './li
 import { ProgressStore, VIEWERS, validViewer } from './lib/progress.mjs';
 import { MediaTickets, validatedRange } from './lib/media.mjs';
 import { TorBox, AppError, parseVideoId, validatedPlaybackUrl, safePlaybackUrl, TORBOX_MEDIA_HOSTS } from './lib/torbox.mjs';
+import { MediaInspector, mediaAssetKey } from './lib/media-inspection.mjs';
 import { Catalog } from './lib/catalog.mjs';
 import { DriveTransferTests } from './lib/drive-share.mjs';
 import { TorBoxStatusChecker } from './lib/torbox-status.mjs';
@@ -103,6 +105,8 @@ const publicFiles = new Map([
   ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json; charset=utf-8']],
   ['/icon.svg', ['icon.svg', 'image/svg+xml; charset=utf-8']],
   ['/playback-errors.js', ['playback-errors.js', 'text/javascript; charset=utf-8']],
+  ['/playback-audio.js', ['playback-audio.js', 'text/javascript; charset=utf-8']],
+  ['/external-playback.js', ['external-playback.js', 'text/javascript; charset=utf-8']],
   ['/discover.js', ['discover.js', 'text/javascript; charset=utf-8']],
   ['/ai-discovery.js', ['ai-discovery.js', 'text/javascript; charset=utf-8']],
   ['/ai-catalog.js', ['ai-catalog.js', 'text/javascript; charset=utf-8']],
@@ -223,7 +227,7 @@ function sendRelay(response,result){
   if(result.retryAfter)response.setHeader('Retry-After',result.retryAfter);
   response.end(Buffer.from(result.body));
 }
-export function createApp({ env = process.env, provider, providerFactory, mediaFetch = fetch, discoveryFetch = fetch, discoveryService, sourceLookupService, driveTransferService, now = Date.now } = {}) {
+export function createApp({ env = process.env, provider, providerFactory, mediaProbeFetch = fetch, discoveryFetch = fetch, discoveryService, sourceLookupService, driveTransferService, now = Date.now } = {}) {
   const production = env.NODE_ENV === 'production';
   const origin = env.PUBLIC_ORIGIN || env.RENDER_EXTERNAL_URL || `http://localhost:${env.PORT || 10000}`;
   const passwordHash = env.HOUSEHOLD_PASSWORD_HASH || '';
@@ -246,6 +250,9 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
   const loginRate = new Limiter(15, 15 * 60000, now), operationRate = new Limiter(30, 60000, now), progressRate = new Limiter(120, 60000, now), transferCreateRate = new Limiter(6, 60000, now), transferRedeemRate = new Limiter(30, 60000, now);
   let activeLogins = 0;
   const mediaHosts = (env.MEDIA_HOST_SUFFIXES || TORBOX_MEDIA_HOSTS.join(',')).split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  const mediaInspector = new MediaInspector({ fetchFn: mediaProbeFetch, hosts: mediaHosts, now });
+  const inspectionRate = new Limiter(16, 60000, now), conversionCheckRate = new Limiter(2, 60000, now);
+  const externalTickets = new MediaTickets(now, { ttlMs: 2 * 3600000, max: 512, perSession: 4 });
   const torbox = provider || new TorBox({ key: env.TORBOX_API_KEY || '', mediaHosts });
   const makeProvider = key => providerFactory ? providerFactory(key) : new TorBox({ key, mediaHosts });
   // Catalog metadata is public. Share its cache across devices, never their account data.
@@ -331,6 +338,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         if (!['GET', 'HEAD'].includes(method)) throw new AppError('METHOD_NOT_ALLOWED', 'This media request method is not allowed.', 405);
         const mediaId = path.slice('/media/'.length);
         let ticket = session ? mediaTickets.read(mediaId, session.id) : mediaTickets.readAny(mediaId);
+        ticket ||= session ? externalTickets.read(mediaId, session.id) : externalTickets.readAny(mediaId);
         // Native video cannot attach the temporary bearer token. An owner cookie
         // preserved for a signed-in guest must not hide its separate party ticket.
         if (!ticket) {
@@ -340,7 +348,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         sessions.prune();
         const ticketSession = ticket ? sessions.rows.get(ticket.sessionId) : null;
         if (!ticket || !ticketSession) {
-          if (ticket && !ticketSession) mediaTickets.revokeSession(ticket.sessionId);
+          if (ticket && !ticketSession) { mediaTickets.revokeSession(ticket.sessionId); externalTickets.revokeSession(ticket.sessionId); }
           if (!session) throw new AppError('LOGIN_REQUIRED', 'This playback ticket is no longer available. Reopen the video.', 401);
           throw new AppError('MEDIA_NOT_FOUND', 'This playback session is no longer available. Reopen the video.', 404);
         }
@@ -496,7 +504,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
           for (const [id, row] of sessions.rows) if (row.guest && row.ownerId === session.id) { row.discovery?.revokeAll(); mediaTickets.revokeSession(id); watchParties.revokeSession(id); sessions.rows.delete(id); }
           if (session.provider) session.provider.key = '';
         }
-        mediaTickets.revokeSession(session.id); sessions.revoke(session.id); if (!session.partyGuest) setCookie(response, '', 0); return json(response, 200, { ok: true });
+        mediaTickets.revokeSession(session.id); externalTickets.revokeSession(session.id); sessions.revoke(session.id); if (!session.partyGuest) setCookie(response, '', 0); return json(response, 200, { ok: true });
       }
       if (path === '/api/torbox-status' && method === 'GET') {
         const cached = session.torboxStatus;
@@ -555,7 +563,7 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
       }
       if (path.startsWith('/api/owner/')) {
         if (session.ownerUntil <= now()) throw new AppError('OWNER_REAUTH_REQUIRED', 'Re-enter your TorBox API key to open owner tools.', 403);
-        if (path === '/api/owner/revoke' && method === 'POST') { discovery.revokeAll(); mediaTickets.revokeAll(); guestInvites.rows.clear(); watchParties.clear(); for (const row of sessions.rows.values()) { row.discovery?.revokeAll(); if (row.provider && !row.guest) row.provider.key = ''; } sessions.revokeAll(); setCookie(response, '', 0); return json(response, 200, { ok: true }); }
+        if (path === '/api/owner/revoke' && method === 'POST') { discovery.revokeAll(); mediaTickets.revokeAll(); externalTickets.revokeAll(); guestInvites.rows.clear(); watchParties.clear(); for (const row of sessions.rows.values()) { row.discovery?.revokeAll(); if (row.provider && !row.guest) row.provider.key = ''; } sessions.revokeAll(); setCookie(response, '', 0); return json(response, 200, { ok: true }); }
         if (path === '/api/owner/diagnostics' && method === 'POST') {
           if (!operationRate.allow('provider')) throw new AppError('SLOW_DOWN', 'Please wait a minute before checking again.', 429);
           const account = await activeProvider.account();
@@ -583,10 +591,15 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
           } : {}) };
           if (!guestAllows(target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);
           result = await sourceLookup.lookup(target, { fast: url.searchParams.get('fast') === '1', complete: url.searchParams.get('complete') === '1', ...(url.searchParams.get('refresh') === '1' ? { refresh: true } : {}) });
+          if (!session.guest && url.searchParams.get('all') === '1') {
+            const expanded = result.allSources || result.sources || [];
+            result = { ...result, sources: expanded.slice(0, MAX_MANUAL_SOURCES), limited: result.limited === true || expanded.length > MAX_MANUAL_SOURCES };
+          } else if (result.sources?.length > MAX_SOURCES) result = { ...result, sources: result.sources.slice(0, MAX_SOURCES) };
         } else if (path === '/api/discover/sources' && method === 'POST') {
-          const data = await discoveryBody(request);
+          const expanded = !session.guest && url.searchParams.get('all') === '1';
+          const data = await discoveryBody(request, expanded ? 1024 * 1024 : 65536);
           if (!guestAllows(data.target)) throw new AppError('GUEST_FORBIDDEN', 'This temporary link is limited to the shared title.', 403);
-          result = await activeDiscovery.register(data, session.id);
+          result = await activeDiscovery.register(data, session.id, { guest: session.guest === true });
           rememberGuestVideos(result);
         } else if (path === '/api/discover/prepare' && method === 'POST') {
           if (!preparationRate.allow(session.id)) throw new AppError('SLOW_DOWN', 'Too many preparation requests. Check existing preparations before adding another.', 429);
@@ -606,6 +619,29 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         if (!operationRate.allow(session.id)) throw new AppError('SLOW_DOWN', 'Please wait a minute before refreshing again.', 429);
         return json(response, 200, await activeProvider.list(url.searchParams.get('kind') || 'torrents', Number(url.searchParams.get('offset') || 0), url.searchParams.get('refresh') === '1'));
       }
+      if (method === 'POST' && ['/api/playback/inspect', '/api/playback/conversion-status'].includes(path)) {
+        if (session.guest) throw new AppError('GUEST_FORBIDDEN', 'This check is available to the signed-in account owner.', 403);
+        const data = await body(request, 2048);
+        parseVideoId(data.videoId);
+        const abort = new AbortController();
+        const cancel = () => abort.abort();
+        response.once('close', cancel);
+        try {
+          if (path === '/api/playback/conversion-status') {
+            if (!conversionCheckRate.allow(session.id)) throw new AppError('SLOW_DOWN', 'Wait a minute before checking TorBox conversion again.', 429);
+            const result = await activeProvider.conversionStatus(data.videoId, { signal: AbortSignal.any([abort.signal, AbortSignal.timeout(12000)]) });
+            if (!sessions.read(sessionToken)) throw new AppError('LOGIN_REQUIRED', 'This session has been revoked.', 401);
+            return json(response, 200, result);
+          }
+          if (!inspectionRate.allow(session.id)) throw new AppError('SLOW_DOWN', 'Wait a minute before checking more track metadata.', 429);
+          const result = await mediaInspector.inspect({
+            resolve: signal => activeProvider.resolveFile(data.videoId, { signal }),
+            link: (file, signal) => activeProvider.linkForFile(file, { signal })
+          }, abort.signal);
+          if (!sessions.read(sessionToken)) throw new AppError('LOGIN_REQUIRED', 'This session has been revoked.', 401);
+          return json(response, 200, result);
+        } finally { response.off('close', cancel); }
+      }
       if (path === '/api/playback' && method === 'POST') {
         if (!operationRate.allow(session.id)) throw new AppError('SLOW_DOWN', 'Please wait a minute before requesting another stream.', 429);
         const data = await body(request);
@@ -613,8 +649,21 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
         parseVideoId(data.videoId);
         if (session.guest && !session.allowedVideos?.has(data.videoId)) throw new AppError('GUEST_FORBIDDEN', 'This file was not selected through the shared title.', 403);
         const progressViewer = session.id + '/' + data.viewer;
-        const intent = progress.beginIntent(progressViewer);
+        const external = data.external === true, preview = data.preview === true;
+        const partyActive = () => {
+          watchParties.prune();
+          return [...watchParties.rooms.values()].some(room => room.host.sessionId === session.id);
+        };
+        if ((external || preview || data.candidate) && (session.guest || partyActive())) throw new AppError('EXTERNAL_PLAYBACK_FORBIDDEN', 'This playback action is available to signed-in owners outside a watch party.', 403);
+        if (external && (preview || data.candidate)) throw new AppError('BAD_PLAYBACK_REQUEST', 'This playback request has conflicting options.', 400);
+        const intent = external || preview ? null : progress.beginIntent(progressViewer);
         let stream;
+        const candidateToken = typeof data.candidate === 'string' ? /^\/media\/([A-Za-z0-9_-]{43})$/.exec(data.candidate)?.[1] : null;
+        const candidate = candidateToken && mediaTickets.read(candidateToken, session.id);
+        if (data.candidate != null && (!candidate?.candidate || candidate.videoId !== data.videoId ||
+            candidate.candidate.viewer !== data.viewer || candidate.candidate.expires < now())) {
+          throw new AppError('PLAYBACK_CANDIDATE_EXPIRED', 'This version check expired. Try opening the version again.', 409);
+        }
         if (session.guest) {
           try {
             if (session.partyGuest && partyAccess(session).room.allowAccountKeyInPlayback) {
@@ -632,17 +681,32 @@ export function createApp({ env = process.env, provider, providerFactory, mediaF
             }
             throw error;
           }
-        } else stream = await activeProvider.resolveForRelay(data.videoId);
+        } else if (candidate) stream = { ...candidate.candidate, upstreamUrl: candidate.upstreamUrl };
+        else stream = await activeProvider.resolveForRelay(data.videoId);
         const container = browserContainerHints(stream.file);
-        if (container.browserUnsupported) {
+        if (!external && container.browserUnsupported && typeof data.expectedAsset !== 'string') {
           console.log(JSON.stringify({ event: 'media_playback_rejected', code: 'BROWSER_CONTAINER_UNSUPPORTED', container: container.container }));
           throw new AppError('BROWSER_CONTAINER_UNSUPPORTED', `${container.container.toUpperCase()} files cannot play in Android Chrome. Choose an MP4 or WebM source.`, 415);
         }
-        if (!progress.isCurrent(progressViewer, intent)) throw new AppError('PLAYBACK_SUPERSEDED', 'A newer playback request replaced this one.', 409);
+        const asset = mediaAssetKey(stream.mediaIdentity);
+        if (data.expectedAsset != null && data.expectedAsset !== asset) throw new AppError('PLAYBACK_FILE_CHANGED', 'The selected file changed in TorBox. Choose the version again.', 409);
+        if (!external && !preview && !progress.isCurrent(progressViewer, intent)) throw new AppError('PLAYBACK_SUPERSEDED', 'A newer playback request replaced this one.', 409);
         if (!sessions.read(sessionToken)) throw new AppError('LOGIN_REQUIRED', 'This session has been revoked.', 401);
+        if (external) {
+          if (partyActive()) throw new AppError('EXTERNAL_PLAYBACK_FORBIDDEN', 'Leave the watch party before opening an external player.', 403);
+          const upstream = validatedPlaybackUrl(stream.upstreamUrl, mediaHosts);
+          const token = externalTickets.create(session.id, data.videoId, upstream, stream.file);
+          return json(response, 200, { fileId: stream.file.id, external: true, mediaUrl: `/media/${token}`, expiresAt: now() + externalTickets.ttlMs });
+        }
+        if (preview) {
+          const mediaToken = mediaTickets.create(session.id, data.videoId, stream.upstreamUrl, stream.file,
+            { file: stream.file, viewer: data.viewer, mediaIdentity: stream.mediaIdentity || null, expires: now() + 60000 });
+          return json(response, 200, { candidate: true, file: stream.file, mediaUrl: `/media/${mediaToken}` });
+        }
         if (session.partyGuest && !samePartyMedia(stream.mediaIdentity, partyAccess(session).room.media.identity)) throw new AppError('WATCH_PARTY_MEDIA_MISMATCH', 'The host’s selected file changed. Ask them to create a new watch party.', 409);
         const lease = progress.start(progressViewer, data.videoId, { reset: data.startOver === true, sessionId: session.id });
         const mediaToken = mediaTickets.create(session.id, data.videoId, stream.upstreamUrl, stream.file);
+        if (candidateToken) mediaTickets.revoke(candidateToken);
         const playbackProof = session.guest && !session.partyGuest ? null : watchParties.issuePlayback(session.id, stream.file, stream.mediaIdentity);
         const partyKeyConsent = session.partyGuest && partyAccess(session).room.allowAccountKeyInPlayback;
         return json(response, 200, { file: stream.file, mediaUrl: `/media/${mediaToken}`, mediaIdentity: stream.mediaIdentity || null, playbackProof, delivery: 'direct', conversion: false, exposesTorBoxToken: !session.guest || partyKeyConsent === true, guestSafeLink: session.guest === true && !partyKeyConsent, ...lease });

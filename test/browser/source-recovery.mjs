@@ -119,6 +119,14 @@ for (const failure of ['incompatible', 'empty']) test(`${failure} source results
     lookups++;
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ complete: true, sources: recovered ? [source()] : failure === 'incompatible' ? [source('avi')] : [] }) });
   });
+  if (failure === 'incompatible') await context.route('**/api/discover/prepare', route => {
+    if (recovered) return route.continue();
+    // An AVI name in the index can be wrong. Use an actual prepared AVI
+    // descriptor to exercise the incompatible-file fallback.
+    return route.fulfill({ json: { state: 'browser_unsupported', file: {
+      id: 'torrents:1:0', title: 'Fixture.Show.S01E01.One.avi', mime: 'video/x-msvideo'
+    } } });
+  });
   await chooseEpisode(page);
   const retry = page.locator('#play-fallback [data-action="retry-sources"]'); await fallbackVisible(page, t, retry);
   assert.equal(await page.locator('body').evaluate(body => body.classList.contains('mode-simple')), true);
@@ -207,7 +215,7 @@ for (const startOver of [false, true]) test(`${startOver ? 'Start over' : 'Resum
   await context.route('**/api/discover/lookup?**', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ complete: true, sources: recovered ? [source()] : [] }) }));
   await page.goto(fixture.origin); await page.waitForSelector('#workspace:not([hidden])');
   await page.evaluate(async () => {
-    const { recordRecent } = await import('./history.js?v=release-1.2.30-reliability.1');
+    const { recordRecent } = await import('./history.js?v=release-1.2.31-playback.1');
     recordRecent({ current: { type: 'series', id: 'tt1234567', season: 1, episode: 1 }, title: 'Fixture Show', episodeName: 'One' }, 40, 120);
   });
   await page.reload(); await page.waitForSelector('#workspace:not([hidden])');
