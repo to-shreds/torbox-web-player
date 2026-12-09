@@ -4,7 +4,7 @@ import { LatestPlaybackAction, PlaybackPreparationCache, supportsAudioDecodeCoun
 import { createTrailerLink, addPosterRating, mountTitleExtras, refreshPosterRatings } from './title-details.js?v=release-1.2.16-details.1';
 import { loadPublicSources, browserContainerHints, sourceHints, preparedSourceCompatibility } from './source-client.js?v=release-1.2.31-playback.1';
 import { assessMediaAudio, audioLanguageName, blocksAutomaticAudio, trackLabel } from './playback-audio.js?v=release-1.2.31-playback.1';
-import { getSettings } from './settings.js?v=release-1.2.31-playback.1';
+import { getSettings, updateSettings } from './settings.js?v=release-1.2.31-playback.1';
 import { listRecent, formatResumeTime } from './history.js?v=release-1.2.31-playback.1';
 import { listWatchlist, isWatchlisted, toggleWatchlist } from './watchlist.js?v=release-1.2.8-party.1';
 import { listSearchHistory, recordSearch, removeSearch } from './search-history.js?v=release-1.2.8-party.1';
@@ -710,10 +710,9 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     if (source.audioAssessment?.decision === 'english') return 7 + Number(source.exactAudio);
     if (source.audioAssessment?.decision === 'compatible') return 5;
     if (source.audioAssessment) return source.audioAssessment.selected?.support === 'uncertain-codec' ? 0 : 2;
-    if (sourceLanguagePreference(source) === 0 || source.browserUnsupported || source.cachedBrowserPlayable === false) return 0;
+    if (sourceLanguagePreference(source) === 0 || source.browserUnsupported || source.cachedBrowserPlayable === false || source.audioRisk || source.videoRisk) return 0;
     if (source.exactAudio || source.familyAudio) return 5;
     if (sourceAudioConfidence(source) >= 2) return sourceLanguagePreference(source) >= 3 ? 5 : 4;
-    if (source.audioRisk || source.videoRisk) return 0;
     return sourceLanguagePreference(source) === 1 ? 1 : 3;
   }
 
@@ -777,7 +776,8 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
         registered=await registeredSources(target,bounded,{fast:true,refresh});
         if(blockedCacheChecks.has(registered.cacheErrorCode)) throw Object.assign(new Error(registered.warning||'TorBox availability could not be checked.'),{code:registered.cacheErrorCode});
         const fastBudget = registered.complete ? (onCandidate ? 4 : 1) : 1;
-        const initial = await findReady(registered.sources, resolution, {signal:bounded,onCandidate:notify,
+        const firstBatch=registered.complete?registered.sources:registered.sources.filter(source=>playableEvidence(source)>=4);
+        const initial = await findReady(firstBatch, resolution, {signal:bounded,onCandidate:notify,
           maxCandidates:fastBudget, preferredTorrentHash, alreadyPrepared:checked,
           requireCompatibleAudio:!audioDecodeObservable || !registered.complete});
         if (initial && (registered.complete || initial.rank >= 7)) return { ...initial, registered };
