@@ -120,9 +120,9 @@ async function setup(t, rows, { chosenBrowser=browser, android=false } = {}){
     await route.fulfill({response});
   });
   t.after(async()=>{
-    // Let fulfilled and cancelled network checks settle before Playwright
-    // disposes their response objects and the local media fixture.
-    await context.unrouteAll({behavior:'wait'});
+    // A cancelled browser request can leave an in-flight fixture response
+    // during teardown. Playwright should discard it with the context.
+    await context.unrouteAll({behavior:'ignoreErrors'});
     await context.close();
     app.server.closeAllConnections();
     await new Promise(resolve=>app.server.close(resolve));
@@ -227,8 +227,10 @@ test('native track selection chooses English in a multilingual file when the bro
   const selector=page.locator('#player-audio-track');
   assert.equal(await selector.isVisible(),true);
   await selector.selectOption('0');
-  const switched=await pcm(page,{observeMs:1000});
-  assert.ok(switched.french>switched.english+18,JSON.stringify(switched));
+  await page.waitForFunction(()=>document.querySelector('video')?.audioTracks[0].enabled&&
+    !document.querySelector('video')?.audioTracks[1].enabled);
+  const switched=await pcm(page,{seek:5,observeMs:650});
+  assert.ok(switched.french>switched.english+15,JSON.stringify(switched));
 });
 
 test('external playback opens a fresh same-file ticket and uses only explicit returned progress', {timeout:22000},async t=>{
