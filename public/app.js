@@ -1106,7 +1106,8 @@ async function startPlayback(file, playbackContext = null, { retainOnFailure = f
       void refreshWakeLockForPlayback(context);if(!context.sleepTimer)armSleepTimer(context);armStillWatchingTimer();
       context.kidLastAt=Date.now();context.kidLastPosition=Number.isFinite(video.currentTime)?video.currentTime:0;
       if(!context.kidTimer)context.kidTimer=setInterval(()=>tickKidUsage(context),5000);
-      setPlaybackHealth('Playing','Checking audio decoding…');text('player-message','');
+      setPlaybackHealth('Playing','Checking audio decoding…');
+      if(!context.exhausted)text('player-message','');
       if(!playbackContext?.sourceInfo||!supportsAudioDecodeCounter(video)||watchParty?.isActive()){context.traktPlaying=true;trakt.playing(context);}
       checkAudio();
       clearTimeout(context.healthyTimer);

@@ -705,6 +705,16 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
 
   const terminalTrackDecisions = new Set(['no-audio','unsupported-audio','unsupported-video','foreign','reported','FILE_CHOICE_REQUIRED','PLAYBACK_FILE_CHANGED']);
   const rateLimitCodes = new Set(['SLOW_DOWN', 'TORBOX_RATE_LIMITED', 'SOURCE_RATE_LIMITED']);
+  function cacheFailure(registered) {
+    const messages = {
+      TORBOX_RATE_LIMITED: 'TorBox is temporarily limiting requests. Wait a minute, then check again.',
+      TORBOX_ACCESS_DENIED: 'TorBox could not authorize this check. Check your account connection.',
+      TORBOX_PLAN_RESTRICTED: 'TorBox reported an account restriction while checking availability.',
+      TORBOX_NOT_CONFIGURED: 'Connect your TorBox account to check availability.'
+    };
+    const code = registered.cacheErrorCode;
+    return Object.assign(new Error(messages[code] || registered.warning || 'TorBox availability could not be checked.'), { code });
+  }
   function playableEvidence(source) {
     if (blocksAutomaticAudio(source.audioAssessment) || ['wrong-language','no-sound'].includes(source.exactFeedback)) return -1;
     if (source.audioAssessment?.decision === 'english') return 7 + Number(source.exactAudio);
@@ -732,14 +742,16 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     signal, maxCandidates = 4, requireCompatibleAudio = !audioDecodeObservable,
     preferredTorrentHash = '', onCandidate, onRejected, alreadyPrepared = new Set()
   } = {}) {
-    const budget = Math.min(maxCandidates, Math.max(0, 8-prepareRequests.count()));
+    const remainingRequests = Math.max(0, 8-prepareRequests.count());
+    const budget = () => Math.min(typeof maxCandidates === 'function' ? maxCandidates() : maxCandidates, remainingRequests);
     const ordered = trackOrder(sourceList.filter(source => source.cached !== false &&
       !source.memoryBad && playableEvidence(source) >= 0 && !alreadyPrepared.has(sourceRecoveryKey(source))),resolution,preferredTorrentHash);
     let best = null, inspected = 0;
-    if (ordered.length && budget === 0) {
+    if (ordered.length && budget() === 0) {
       const error = new Error('TorBox is limiting preparation. Try again shortly.');error.code='SLOW_DOWN';throw error;
     }
-    for (const source of ordered.slice(0, budget)) {
+    for (const [index, source] of ordered.entries()) {
+      if(index>=budget())break;
       if (signal?.aborted) throw signal.reason;
       onCandidate?.(source);
       const key = sourceRecoveryKey(source);
@@ -764,23 +776,29 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
     return best;
   }
 
-  async function preparedPlayback(target,resolution,{signal,onCandidate,refresh=false,preferredTorrentHash=''}={}){
+  async function preparedPlayback(target,resolution,{signal,onCandidate,refresh=false,preferredTorrentHash='',warm=false}={}){
     const key=JSON.stringify([target.type,target.id,target.season??null,target.episode??null,resolution,getSettings().sourceSizeProfile,$('viewer').value,preferredTorrentHash]);
     if(refresh)preparations.delete(key);
     const notify = source => { if(!signal?.aborted)onCandidate?.(source); };
+    const interactive = () => !!onCandidate || (warm && (preparations.rows.get(key)?.waiters || 0)>0);
     const prepared = await preparations.get(key,async backgroundSignal=>{
       const bounded=AbortSignal.any([backgroundSignal,AbortSignal.timeout(45000)]);
       const checked = new Set();
       let registered, fallback, firstFailure;
       try {
         registered=await registeredSources(target,bounded,{fast:true,refresh});
-        if(blockedCacheChecks.has(registered.cacheErrorCode)) throw Object.assign(new Error(registered.warning||'TorBox availability could not be checked.'),{code:registered.cacheErrorCode});
-        const fastBudget = registered.complete ? (onCandidate ? 4 : 1) : 1;
+        // A short initial index can omit the previous release family or season pack.
+        if(preferredTorrentHash&&!registered.complete&&!registered.sources.some(source=>source.hash===preferredTorrentHash&&
+          source.cached===true&&playableEvidence(source)>=4)){
+          registered=await registeredSources(target,bounded,{complete:true});
+        }
+        if(blockedCacheChecks.has(registered.cacheErrorCode)) throw cacheFailure(registered);
+        const fastBudget = () => registered.complete&&interactive()?4:1;
         const firstBatch=registered.complete?registered.sources:registered.sources.filter(source=>playableEvidence(source)>=4);
         const initial = await findReady(firstBatch, resolution, {signal:bounded,onCandidate:notify,
           maxCandidates:fastBudget, preferredTorrentHash, alreadyPrepared:checked,
           requireCompatibleAudio:!audioDecodeObservable || !registered.complete});
-        if (initial && (registered.complete || initial.rank >= 7)) return { ...initial, registered };
+        if (initial && (registered.complete || initial.rank >= 7)) return { ...initial, registered, warmed:warm };
         if (initial) fallback = initial;
       } catch (error) {
         firstFailure = error;
@@ -791,15 +809,15 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       if (!registered?.complete) {
         try {
           registered = await registeredSources(target,bounded,{complete:true});
-          if(blockedCacheChecks.has(registered.cacheErrorCode)) throw Object.assign(new Error(registered.warning||'TorBox availability could not be checked.'),{code:registered.cacheErrorCode});
+          if(blockedCacheChecks.has(registered.cacheErrorCode)) throw cacheFailure(registered);
           const ready = await findReady(registered.sources, resolution, {signal:bounded,onCandidate:notify,
-            maxCandidates:onCandidate?4:1, preferredTorrentHash, alreadyPrepared:checked});
+            maxCandidates:()=>interactive()?4:1, preferredTorrentHash, alreadyPrepared:checked});
           if (ready && (!fallback || ready.rank > fallback.rank)) fallback = ready;
         } catch (error) {
           if (!fallback) { error.registered = registered || error.registered;throw error; }
         }
       }
-      if (fallback) return { ...fallback, registered };
+      if (fallback) return { ...fallback, registered, warmed:warm };
       const error=firstFailure || new Error(NO_CACHED_BROWSER_SOURCE_MESSAGE);
       error.code ||= 'NO_CACHED_BROWSER_SOURCE';error.registered=registered || error.registered;throw error;
     },{signal});
@@ -809,14 +827,21 @@ export function createDiscoveryUI({ api, play, driveTest, guard, resumeActivity 
       const error = new Error('The saved version was reported on this device. Choose another version.');
       error.code = 'NO_CACHED_BROWSER_SOURCE';error.registered=prepared.registered;throw error;
     }
+    if(onCandidate && prepared.warmed && prepared.source.audioAssessment && prepared.rank<7 && prepared.registered.sources.length>1){
+      try{
+        const alternative=await findReady(prepared.registered.sources,resolution,{signal,onCandidate:notify,
+          maxCandidates:3,alreadyPrepared:new Set([sourceRecoveryKey(prepared.source)])});
+        if(alternative&&alternative.rank>prepared.rank)return {...alternative,registered:prepared.registered};
+      }catch(error){if(signal?.aborted)throw error;}
+    }
     return prepared;
   }
-  // Warm the source index without consuming a preparation or committing Play
-  // to a partially inspected candidate. Auto-next prepares only cached files.
+  // Prewarm one cached candidate while there is room under the provider limit.
+  // A viewer pressing Play can continue the same search with a foreground budget.
   function warmPlayback(target){
-    if(!active||warmRequests.count()>=WARM_PREPARE_CEILING)return;
+    if(!active||prepareRequests.count()>=WARM_PREPARE_CEILING||warmRequests.count()>=WARM_PREPARE_CEILING)return;
     warmRequests.note();
-    void loadPublicSources(target,{api,fast:true,signal:AbortSignal.timeout(12000)}).catch(()=>{});
+    void preparedPlayback(target,getResolution(target),{warm:true}).catch(()=>{});
   }
 
   function clearPlaybackFallback(){const area=$('play-fallback');if(area)area.replaceChildren();}

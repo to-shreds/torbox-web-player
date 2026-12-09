@@ -94,7 +94,7 @@ test('when every cached version is silent, the player reports what it checked an
   assert.match(done.message, /No further automatic choices qualified/);
   assert.equal(done.more, true);
   assert.equal(done.moreText, 'Find more versions');
-  assert.equal(fixture.control.playbackCalls, 7);
+  assert.equal(fixture.control.playbackCalls, 8);
   assert.equal(fixture.control.creates,0,'checking cached versions must leave the TorBox library alone');
   await page.locator('#player-more-versions').click();
   await page.locator('#source-dialog').waitFor({state:'visible'});
