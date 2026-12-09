@@ -119,7 +119,15 @@ async function setup(t, rows, { chosenBrowser=browser, android=false } = {}){
     }
     await route.fulfill({response});
   });
-  t.after(async()=>{await context.close();app.server.closeAllConnections();await new Promise(resolve=>app.server.close(resolve));assert.deepEqual(errors,[]);});
+  t.after(async()=>{
+    // Let fulfilled and cancelled network checks settle before Playwright
+    // disposes their response objects and the local media fixture.
+    await context.unrouteAll({behavior:'wait'});
+    await context.close();
+    app.server.closeAllConnections();
+    await new Promise(resolve=>app.server.close(resolve));
+    assert.deepEqual(errors,[]);
+  });
   await page.goto(origin+'/');await page.locator('#api-key').fill(providerKey);
   await page.locator('#login-form button[type=submit]').click();
   await page.locator('#catalog-type').selectOption('series');
