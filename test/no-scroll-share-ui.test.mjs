@@ -7,8 +7,8 @@ test('mobile source chooser pages compactly and remains reachable in landscape',
     readFile(new URL('../public/discover.js',import.meta.url),'utf8'),
     readFile(new URL('../public/discover.css',import.meta.url),'utf8')
   ]);
-  assert.ok(js.includes("pageSize=compact?3:6"));
-  assert.ok(js.includes("visible.filter(source=>source.id!==best?.id)"));
+  assert.ok(js.includes("pageSize=compact?4:8"));
+  assert.ok(js.includes("visible.slice(safePage*pageSize,(safePage+1)*pageSize)"));
   assert.ok(css.includes("#source-dialog{overflow:hidden"));
   assert.ok(css.includes("@media(max-height:700px)"));
   assert.ok(css.includes("#source-dialog{overflow-x:hidden;overflow-y:auto"));

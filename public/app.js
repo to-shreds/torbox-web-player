@@ -1,17 +1,19 @@
 import {createWatchParty} from './watch-party.js?v=release-1.2.8-party.1';
-import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.30-reliability.1';
+import { createDiscoveryUI, bindArtworkImage, MORE_AUDIO_RECOVERY_ATTEMPTS } from './discover.js?v=release-1.2.31-playback.1';
 import { getRatingsKey, setRatingsKey } from './title-ratings.js?v=release-1.2.16-details.1';
 import { diagnosePlaybackFailure } from './playback-errors.js?v=release-1.2.8-party.1';
-import { PlaybackAudioCheck, fetchEpisodeSegments, pickEpisodeSegment, episodeSegmentIdentity } from './playback-lifecycle.js?v=release-1.2.30-reliability.1';
-import { apiUrl, mediaUrl, apiMode, getSessionToken, setSessionToken, clearSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
+import { PlaybackAudioCheck, supportsAudioDecodeCounter, fetchEpisodeSegments, pickEpisodeSegment, episodeSegmentIdentity } from './playback-lifecycle.js?v=release-1.2.31-playback.1';
+import { API_ORIGIN, apiUrl, mediaUrl, isTrustedRelayMediaUrl, apiMode, getSessionToken, setSessionToken, clearSessionToken, credentialsMode } from './runtime.js?v=release-1.2.8-party.1';
 import { rememberApiKey, loadRememberedApiKey, forgetApiKey } from './vault.js?v=release-1.2.8-party.1';
 import { createEncryptedTransfer, decryptEncryptedTransfer, applyTransferredState, transferLookup, transferCodeFromHash, buildTransferLink } from './device-transfer.js?v=release-1.2.8-party.1';
-import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.30-reliability.1';
-import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.30-reliability.1';
+import { listRecent, continueWatchingItems, recordRecent, removeRecentTitle, recentForContext, resumePosition, formatResumeTime } from './history.js?v=release-1.2.31-playback.1';
+import { getSettings, saveSettings, resetSettings } from './settings.js?v=release-1.2.31-playback.1';
 import { TraktIntegration, mergeContinueWatching } from './trakt.js?v=release-1.2.16-details.1';
-import { rememberSourceSuccess, setAudioFeedback, setSourceBad, clearSourceMemory, noteAudioDecodeFailure, resetNegativeAudioFeedback } from './source-memory.js?v=release-1.2.30-reliability.1';
+import { clearSourceMemory, resetNegativeAudioFeedback, recordTrackFeedback } from './source-memory.js?v=release-1.2.31-playback.1';
 import { clearSearchHistory } from './search-history.js?v=release-1.2.8-party.1';
 import { hasParentPin, setParentPin, verifyParentPin, getKidProfile, updateKidProfile, resetKidAllowance, grantKidExtension, canStartKidPlayback, consumeKidPlayback, formatKidUsage } from './parental-controls.js?v=release-1.2.8-party.1';
+import { nativeAudioTracks, currentAudioTrack, matchNativeTrack, selectNativeAudioTrack, audioLanguage, audioLanguageName, trackLabel, playbackAudioDiagnostic } from './playback-audio.js?v=release-1.2.31-playback.1';
+import { externalPlaybackLinks, getExternalPending, saveExternalPending, parseExternalPosition } from './external-playback.js?v=release-1.2.31-playback.1';
 const $ = id => document.getElementById(id);
 resetNegativeAudioFeedback();
 let csrf = '', sessionToken = getSessionToken(), playGeneration = 0, active = null, recentRenderTimer, guestMode = false, driveSelected = null, driveRunId = '', drivePollTimer = null, driveConfigured = false, driveOauthUrl = '', torboxStatusCache = null, deferredInstallPrompt = null, stillWatchingTimer = null, stillWatchingDue = false, stillWatchingPromptActive = false, parentPinCallback = null, pendingKidPlayback = null, kidLimitReason = '', fullscreenIntent = false, fullscreenRestoreDeadline = 0, fullscreenExitTimer = null, fullscreenExitControlTimer = null;
@@ -87,16 +89,31 @@ function closePlayerVersionMenu(){
   if(menu)menu.hidden=true;
   if(toggle)toggle.setAttribute('aria-expanded','false');
 }
+function canPlayExternally(context=active){
+  return !!context?.file?.id && !!sessionToken && !guestMode && !kidEnabled() && !context.recovering && !watchParty?.isActive();
+}
+function updateRecoveryActions(context=active){
+  const exhausted = !!context?.exhausted, working = !!context?.recovering;
+  $('player-recovery-actions').hidden = !exhausted && !working;
+  $('player-more-versions').hidden = !exhausted || working || !context?.playbackContext?.sourceInfo;
+  $('player-external-fallback').hidden = !exhausted || !canPlayExternally(context);
+  $('player-diagnostic-fallback').hidden = !exhausted || working;
+  $('player-cancel-recovery').hidden = !working;
+}
 function updatePlayerVersionActions(){
-  const toggle=$('player-version-toggle');
-  if(!toggle)return;
-  const context=active,video=context?.video;
-  // Opening a replacement file returns before its metadata and resume seek
-  // settle. Do not let a rapid second switch read that transient zero position.
-  toggle.disabled=!context?.playbackContext?.sourceInfo||!context.ready||context.recovering===true
-    ||!video||video.readyState<1||video.seeking
-    ||!['movie','series'].includes(context?.playbackContext?.current?.type);
+  const toggle=$('player-version-toggle'),context=active,video=context?.video;
+  const hasVersions=!!context?.playbackContext?.sourceInfo && !watchParty?.isActive();
+  toggle.disabled=!context || context.recovering || !(hasVersions || canPlayExternally(context) || nativeAudioTracks(video)?.length>1 || context.exhausted);
+  $('player-external').hidden=!canPlayExternally(context);
+  $('player-return-external').hidden=!canPlayExternally(context)||externalPending?.viewer!==viewer;
+  $('player-new-version').hidden=!hasVersions;
+  $('player-new-version').disabled=!context?.ready || video?.seeking || context.recovering || context.externalHandoff;
+  $('player-browse-versions').hidden=!hasVersions;
+  $('player-report-sound').hidden=!hasVersions;
+  $('player-report-language').hidden=!hasVersions;
+  $('player-confirm-english').hidden=!hasVersions;
   if(toggle.disabled)closePlayerVersionMenu();
+  updateRecoveryActions(context);
 }
 function updatePlayerModeActions(){
   const fs=$('toggle-fullscreen'),pip=$('toggle-pip'),shell=playerMediaShell(),video=active?.video;
@@ -507,7 +524,7 @@ async function bootstrap() {
       await discoveryUI.activateGuest(session.scope);
       return;
     }
-    leaveGuestUi(); renderRecent(); void checkTorBoxStatus(true); await discoveryUI.activate();
+    leaveGuestUi(); renderRecent(); maybeOfferExternalProgress(); void checkTorBoxStatus(true); await discoveryUI.activate();
   } catch (error) {
     if(partyGuestMode&&['WATCH_PARTY_ENDED','LOGIN_REQUIRED','WATCH_PARTY_NOT_FOUND'].includes(error.code)){await exitPartySession(error.message);return;}
     show('loading');
@@ -569,17 +586,25 @@ function updatePauseCard(context=active){
   $('pause-time').textContent=duration?`${formatResumeTime(current)} / ${formatResumeTime(duration)} · ${formatResumeTime(Math.max(0,duration-current))} remaining`:`Paused at ${formatResumeTime(current)}`;
   $('pause-card').hidden=false;
 }
-async function saveProgress(context = active, keepalive = false) {
+async function saveProgress(context = active, keepalive = false, manualPosition) {
   if (!context || context.partyGuest || !context.ready || !Number.isFinite(context.video.duration) || !context.video.duration) return;
-  const position = Number.isFinite(context.video.currentTime) ? context.video.currentTime : 0, duration = context.video.duration;
-  // After `ended` or auto-next marked this playback finished, later saves must not reopen it.
+  const duration = context.video.duration;
+  const verified = context.audioConfirmed || context.audioCheck?.state === 'decoded' ||
+    !context.playbackContext?.sourceInfo || !supportsAudioDecodeCounter(context.video);
+  const restricted = context.recovering || context.audioFailureHandled || context.externalHandoff || !verified;
+  const position = Number.isFinite(manualPosition) ? manualPosition :
+    restricted ? (context.trustedPosition ?? context.progressAnchor ?? 0) : Number(context.video.currentTime) || 0;
+  if (!Number.isFinite(manualPosition) && restricted && !Number.isFinite(context.trustedPosition)) return;
+  if (!restricted || Number.isFinite(manualPosition)) context.trustedPosition = position;
+  // A completed entry survives later pause, seek and close events.
   if (context.playbackContext) { recordRecent(context.playbackContext, position, duration, { completed: context.completedRecorded === true }); scheduleRecentRender(); }
-  if (!context.started) return;
+  if (!context.started && !Number.isFinite(manualPosition)) return;
   const seq = ++context.seq;
   try {
-    const result = await api('/api/progress', { method: 'PUT', keepalive, background:true, timeoutMs:4000, data: { viewer: context.viewer, videoId: context.file.id, leaseId: context.leaseId, seq, position, duration } });
-    if (!result.saved && active === context) text('player-message', 'Local resume is saved, but the temporary server progress lease was replaced.', true);
-  } catch { if (active === context) text('player-message', 'Playback continues. Resume is saved on this device.', false); }
+    const result = await api('/api/progress', { method: 'PUT', keepalive, background:true, timeoutMs:4000,
+      data: { viewer: context.viewer, videoId: context.file.id, leaseId: context.leaseId, seq, position, duration } });
+    if (!result.saved && active === context && !context.recovering && !context.externalHandoff) text('player-message', 'Resume is saved on this device.', true);
+  } catch { if (active === context && !context.recovering && !context.externalHandoff) text('player-message', 'Resume is saved on this device.'); }
 }
 function hideUpNextCard(){
   $('up-next-card').hidden=true;$('play-next-now').disabled=false;$('watch-credits').disabled=false;
@@ -599,7 +624,7 @@ function effectiveCreditsLead(duration,configured){
   if(!Number.isFinite(d)||d<=0||!Number.isFinite(lead)||lead<=0)return 0;
   return Math.min(lead,Math.max(5,d*.08));
 }
-function queuedNext(context){if(watchParty?.isActive())return null;return context?.playbackContext?.queue?.[0]||null;}
+function queuedNext(context){if(watchParty?.isActive()||context?.externalHandoff||context?.recovering||context?.audioFailureHandled)return null;return context?.playbackContext?.queue?.[0]||null;}
 function markPlaybackCompleted(context,durationOverride=null){
   if(!context||context.partyGuest||context.completedRecorded||!context.playbackContext)return;
   const duration=Number.isFinite(durationOverride)&&durationOverride>0?durationOverride:Number.isFinite(context.video?.duration)&&context.video.duration>0?context.video.duration:Number(context.video?.currentTime)||0;
@@ -853,79 +878,158 @@ async function detachPlayback({preserveVideo=false}={}) {
   return preserveVideo?(old.video||$('video-slot').querySelector('video')):null;
 }
 async function stopPlayback() { if(watchParty)void watchParty.leave({quiet:true}); const generation=++playGeneration,context=active; playbackRequestAbort?.abort(); abortNextPreparation(context); context?.eventAbort?.abort(); context?.video?.pause(); discoveryUI?.cancelPlayback(); hideResumeOverlay(); clearStillWatchingTimer(); hideStillWatchingPrompt(); await exitPlayerPresentationModes(); if(generation!==playGeneration||active!==context)return; await detachPlayback(); }
-async function startPlayback(file, playbackContext = null) {
-  if(document.body.classList.contains('games-active'))return false;
-  watchParty?.beforePlayback(playbackContext);
-  window.dispatchEvent(new CustomEvent('cinema-playback-start'));
-  if(document.fullscreenElement===playerMediaShell()||document.fullscreenElement===active?.video){fullscreenIntent=true;fullscreenRestoreDeadline=Date.now()+6000;}
+async function verifyCandidateVideo(url,signal){
+  const probe = document.createElement('video');
+  probe.preload = 'auto';probe.muted = true;probe.playsInline = true;
+  const bounded = AbortSignal.any([signal,AbortSignal.timeout(8500)]);
+  try {
+    await new Promise((resolve,reject)=>{
+      const loaded=()=>resolve();
+      const failed=()=>reject(new Error('The browser could not open the replacement file.'));
+      const abort=()=>reject(bounded.reason);
+      probe.addEventListener('loadeddata',loaded,{once:true,signal:bounded});
+      probe.addEventListener('error',failed,{once:true,signal:bounded});
+      bounded.addEventListener('abort',abort,{once:true});
+      if(bounded.aborted){abort();return;}
+      probe.src=url;probe.load();
+    });
+  } finally { probe.removeAttribute('src');probe.load(); }
+}
+async function startPlayback(file, playbackContext = null, { retainOnFailure = false, verifyReplacement = false, signal } = {}) {
+  if(document.body.classList.contains('games-active') || signal?.aborted)return false;
   if(!guestMode){
     const block=canStartKidPlayback(viewer,playbackContext);
     if(!block.allowed){hideResumeOverlay();showKidLimit(block,{file,playbackContext});return false;}
   }
+  const old=active, retained=!!old && retainOnFailure;
+  if(document.fullscreenElement===playerMediaShell()||document.fullscreenElement===old?.video){fullscreenIntent=true;fullscreenRestoreDeadline=Date.now()+6000;}
   playbackRequestAbort?.abort();playbackRequestAbort=new AbortController();
-  const requestSignal=AbortSignal.any([playbackRequestAbort.signal,AbortSignal.timeout(22000)]);
+  const requestSignal=AbortSignal.any([playbackRequestAbort.signal,AbortSignal.timeout(27000),...(signal?[signal]:[])]);
   const generation = ++playGeneration, selectedViewer = viewer;
-  const reusableVideo=await detachPlayback({preserveVideo:true}); if (generation !== playGeneration) return false;
-  closePlayerVersionMenu();updatePlayerVersionActions();
-  $('playing-title').textContent = file.title; text('player-message', 'Opening…'); $('player-more-versions').hidden = true; setPlaybackHealth('Opening','Requesting a fresh TorBox link…');
-  if (!$('player').open) $('player').showModal();
+  const valid=()=>generation===playGeneration && selectedViewer===viewer && !requestSignal.aborted && (!retained || active===old);
+  closePlayerVersionMenu();
+  if (!retained) {
+    $('playing-title').textContent = file.title;
+    setPlaybackHealth('Opening','Requesting a fresh TorBox link…');
+    text('player-message','Opening…');
+    if (!$('player').open) $('player').showModal();
+  }
   if(playbackContext?.resumeIntent)updateResumeOverlay('Resuming '+(playbackContext.title||'your video')+'…','Opening the player and loading your saved position.');
   else if(playbackContext?.startOverIntent)updateResumeOverlay('Starting '+(playbackContext.title||'your video')+' over…','Opening the player from the beginning.');
   try {
-    const result = await api('/api/playback', { method: 'POST', signal:requestSignal, data: { viewer: selectedViewer, videoId: file.id, startOver: playbackContext?.forceStartOver===true } });
-    if (generation !== playGeneration || !$('player').open || selectedViewer !== viewer) return false;
+    const data = { viewer: selectedViewer, videoId: file.id, startOver: playbackContext?.forceStartOver===true,
+      ...(file.asset && { expectedAsset: file.asset }) };
+    let result;
+    if (retained && (playbackContext?.explicitVersion || verifyReplacement) && !guestMode) {
+      const candidate = await api('/api/playback', { method:'POST', signal:requestSignal, data:{...data,preview:true} });
+      if (!valid()) return false;
+      if (!isTrustedRelayMediaUrl(candidate.mediaUrl)) throw new Error('The replacement link could not be verified.');
+      await verifyCandidateVideo(mediaUrl(candidate.mediaUrl),requestSignal);
+      if (!valid()) return false;
+      if(!Number.isFinite(old.playbackContext?.audioRecoveryOrigin) && !old.exhausted && Number.isFinite(old.video.currentTime)){
+        playbackContext.recoveryPosition=old.video.currentTime;
+      }
+      if (candidate.candidate === true) data.candidate = candidate.mediaUrl;
+      else result = candidate;
+    }
+    result ||= await api('/api/playback', { method:'POST', signal:requestSignal, data });
+    if (!valid() || !$('player').open) return false;
+    if (!isTrustedRelayMediaUrl(result.mediaUrl) || (result.file?.id && result.file.id!==file.id)) throw new Error('The playback ticket does not match this version.');
+    watchParty?.beforePlayback(playbackContext);
+    window.dispatchEvent(new CustomEvent('cinema-playback-start'));
+    const reusableVideo=await detachPlayback({preserveVideo:true});
+    if (generation!==playGeneration || selectedViewer!==viewer || !$('player').open) return false;
+    if ($('external-playback-dialog').open) $('external-playback-dialog').close();
+    $('playing-title').textContent = file.title;setPlaybackHealth('Opening','Loading the selected TorBox file.');
     const video = reusableVideo || document.createElement('video'); video.controls = true; video.playsInline = true; video.preload = 'metadata'; video.playbackRate=getSettings().playbackRate;
     try{video.controlsList.remove('nofullscreen');}catch{}
     try{video.disablePictureInPicture=false;}catch{}
     const context = { file, partyGuest:partyGuestMode, mediaIdentity:result.mediaIdentity, playbackProof:result.playbackProof, viewer:selectedViewer, leaseId:result.leaseId, seq:0, video, mediaUrl:mediaUrl(result.mediaUrl), playbackContext, diagnosing:false, recovering:false, ready:false, started:false, timer:null, kidTimer:null, kidLastAt:0, kidLastPosition:0, bufferTimer:null, sleepTimer:null, healthyTimer:null, startupTimer:null, sourceLearned:false, lastTime:0, nextPromptActive:false, nextCountdownStart:null, nextWatchCredits:false, nextTransitionStarted:false, nextEnded:false, nextWarmAttempted:false, nextPrepareAbort:null, nextPreparePromise:null, nextPrepared:null, nextPrepareError:'', completedRecorded:false, eventAbort:new AbortController() };
-    context.audioCheck = new PlaybackAudioCheck(); context.audioFailureHandled = false; context.audioConfirmed = false;
+    const assessment=playbackContext?.sourceInfo?.audioAssessment;
+    const graceSeconds=['english','compatible'].includes(assessment?.decision)?12:5;
+    context.audioCheck = new PlaybackAudioCheck({graceSeconds});context.audioFailureHandled=false;context.audioConfirmed=false;
+    context.exhausted=false;context.externalHandoff=false;
     context.skipUsed=new Set();context.skipSegments=[];context.skipResumePosition=0;context.skipSeekPosition=null;
     active = context;watchParty?.onPlayback(context);if(video.parentElement!==$('video-slot'))$('video-slot').replaceChildren(video);setHealthSource(context);updatePlayerModeActions();
     const listen=(name,handler)=>video.addEventListener(name,handler,{signal:context.eventAbort.signal});
     loadEpisodeSkip(context);
     const clearBuffer = () => { clearTimeout(context.bufferTimer); context.bufferTimer = null; };
-    const recover = async (reason, diagnosis = null) => {
-      if (active !== context || context.recovering || video.ended || (reason === 'buffer' && (!context.started || video.paused))) return;
-      if(reason==='audio'){
-        context.audioFailureHandled=true;
-        if(playbackContext){playbackContext.audioRecovery=true;noteAudioDecodeFailure(playbackContext.current,playbackContext.sourceInfo);}
-        clearTimeout(context.healthyTimer);video.pause();
-      }
-      if (!getSettings().autoRecovery) { hideResumeOverlay(); setPlaybackHealth(reason==='buffer'?'Buffering':'Playback problem','Automatic recovery is off.'); text('player-message', reason === 'buffer' ? 'Playback is buffering. Automatic recovery is off in Settings.' : (diagnosis?.message||'Playback failed. Automatic recovery is off in Settings.'), true); return; }
-      if(watchParty?.isActive()){video.pause();clearBuffer();hideResumeOverlay();text('player-message','Watch party paused. Leave the party before choosing a different source.',true);return;}
-      context.recovering = true; hideEpisodeSkip(); clearBuffer();clearTimeout(context.startupTimer);clearTimeout(context.healthyTimer); hidePauseCard(); void saveProgress(context); video.pause();
-      if(playbackContext){
-        const current=Number.isFinite(video.currentTime)?video.currentTime:0;
-        // Each silent version plays a few seconds while its sound is checked.
-        // Resume every later version from where sound first failed.
-        if(reason==='audio'&&!Number.isFinite(playbackContext.audioRecoveryOrigin))playbackContext.audioRecoveryOrigin=current;
-        playbackContext.recoveryPosition=reason==='audio'?playbackContext.audioRecoveryOrigin:current;
-      }
-      $('player-more-versions').hidden=true;
-      const checking=Math.max(1,new Set(playbackContext?.recoveryTried||[]).size)+1;
-      setPlaybackHealth('Recovering',reason==='audio'?'No audio decoded. Checking another version for sound…':reason==='buffer'?'Switching to a lower-resolution source…':'Finding another source…');
-      text('player-message', reason==='audio'?`No sound from this version in this browser. Checking version ${checking} for sound…`:reason === 'buffer' ? 'Buffering · trying another source (maximum 3 total)…' : 'Stream failed · trying another source (maximum 3 total)…');
+    function showExhausted(reason,notices={}){
+      context.exhausted=true;
+      const state=playbackContext?.recoveryState;
+      const prefix=reason==='audio'?'No sound decoded for this version.':reason==='language'?'This version has no selectable English audio.':
+        reason==='manual'?'Kept your current version.':notices.message||'This version could not play.';
+      const suffix={
+        'paused':'More versions are available to check.',
+        'preparing':'TorBox may still be preparing a version. Reopen the list to check it.',
+        'rate-limited':'TorBox is limiting checks. Wait a minute before trying again.',
+        'exhausted':'No further automatic choices qualified in the current results.',
+        'unknown':'Other versions or their availability could not be verified.',
+        'cancelled':'Version checks stopped.'
+      }[state]||'Choose a different version or open this file externally.';
+      const summary=prefix+' '+suffix;
+      setPlaybackHealth(reason==='audio'?'Audio needs attention':'Playback needs attention',summary);
+      text('player-message',summary,true);
+      $('player-more-versions').textContent=(playbackContext?.recoveryRemaining>0&&state!=='rate-limited')?'Check more versions':'Find more versions';
+      updatePlayerVersionActions();
+    }
+    const recover = async (reason, diagnosis = null, { manual=false } = {}) => {
+      if (active !== context || context.recovering || context.externalHandoff || video.ended ||
+          (reason === 'buffer' && (!context.started || video.paused))) return false;
+      const audioIssue=reason==='audio'||reason==='language';
+      const wasPlaying=!video.paused&&!video.ended;
       context.lastRecoveryReason=reason;
-      if(playbackContext)playbackContext.recoveryError='';
-      const moved = playbackContext ? await discoveryUI.recoverPlayback(playbackContext,{signal:context.eventAbort.signal}) : false;
-      if (moved) return;
-      if (active !== context) return;
-      const attempts=Math.max(1,new Set(playbackContext?.recoveryTried||[]).size);
-      const remaining=Math.max(0,Number(playbackContext?.recoveryRemaining)||0);
-      context.recovering = false; hideResumeOverlay();
-      if(reason==='audio'){
-        // Report what was actually checked; never claim nothing exists while
-        // untried cached versions remain.
-        let summary=attempts===1?'This version plays without sound in this browser.':`Checked ${attempts} versions; none had sound this browser can play.`;
-        if(playbackContext?.recoveryError==='SLOW_DOWN')summary+=' TorBox preparation is limited to a few versions per minute. Wait a moment, then check more.';
-        summary+=remaining>0?` ${remaining} more cached version${remaining===1?' is':'s are'} available to check.`:' No more cached versions remain. Find other versions to search beyond the cached copies.';
-        setPlaybackHealth('No sound',summary);text('player-message',summary,true);
-        const more=$('player-more-versions');more.textContent=remaining>0?`Check more versions (${remaining})`:'Find other versions';more.hidden=false;
-        return;
+      if (playbackContext) {
+        const current=Number.isFinite(video.currentTime)?video.currentTime:context.progressAnchor||0;
+        if(audioIssue && !Number.isFinite(playbackContext.audioRecoveryOrigin)){
+          playbackContext.audioRecoveryOrigin = reason==='audio'&&!manual ?
+            context.trustedPosition ?? context.audioCheck.firstPosition ?? context.progressAnchor ?? current : current;
+        }
+        playbackContext.recoveryPosition = playbackContext.audioRecoveryOrigin ?? current;
       }
-      setPlaybackHealth('Could not play',diagnosis?.message||'Automatic recovery could not find a working alternative.'); text('player-message', `${diagnosis?.message||'Playback failed.'} Automatic recovery stopped after ${attempts} source${attempts===1?'':'s'}. Find other versions to see more choices.`, true);
-      const more=$('player-more-versions');more.textContent='Find other versions';more.hidden=false;
+      if (audioIssue) {
+        context.audioFailureHandled=true;
+        if (playbackContext) playbackContext.audioRecovery=true;
+      }
+      hideEpisodeSkip();clearBuffer();clearTimeout(context.startupTimer);clearTimeout(context.healthyTimer);hidePauseCard();
+      if (watchParty?.isActive()) {
+        video.pause();hideResumeOverlay();
+        text('player-message','Watch party paused. Leave the party before choosing a different source.',true);
+        return false;
+      }
+      if (!manual && (!getSettings().autoRecovery || playbackContext?.explicitVersion)) {
+        if (audioIssue || reason !== 'buffer') video.pause();
+        hideResumeOverlay();showExhausted(reason,diagnosis||{});
+        return false;
+      }
+      context.recovering=true;context.exhausted=false;
+      context.recoveryAbort=new AbortController();
+      const recoverySignal=AbortSignal.any([context.eventAbort.signal,context.recoveryAbort.signal]);
+      if (reason==='manual' && wasPlaying) void saveProgress(context,false,playbackContext?.recoveryPosition);
+      video.pause();hideUpNextCard();updatePlayerVersionActions();
+      let stage=audioIssue?'Checking other versions for English audio…':'Checking different versions…';
+      const started=Date.now();
+      const describe=()=>{if(active===context&&context.recovering)text('player-message',stage+' · '+Math.floor((Date.now()-started)/1000)+'s');};
+      describe();setPlaybackHealth('Recovering',stage);
+      const elapsed=setInterval(describe,1000);
+      let moved=false;
+      try {
+        if (playbackContext) moved=await discoveryUI.recoverPlayback(playbackContext,{signal:recoverySignal,manual,
+          onProgress:message=>{stage=message;describe();}});
+      } finally { clearInterval(elapsed); }
+      if(moved || active!==context)return moved;
+      context.recovering=false;hideResumeOverlay();
+      if(reason==='manual'){
+        const state=playbackContext?.recoveryState;
+        const notice=state==='rate-limited'?'TorBox is limiting requests. Try again shortly.':
+          state==='cancelled'?'Version checks stopped.':'The current version is still open.';
+        setPlaybackHealth('Current version',notice);text('player-message',notice);
+        if(wasPlaying && !context.audioFailureHandled)video.play().catch(()=>{});
+      }
+      showExhausted(reason,diagnosis||{});
+      return false;
     };
+    context.recoverPlayback=recover;
     context.browseAllVersions = () => {
       if(active!==context||context.recovering||!playbackContext?.current||watchParty?.isActive())return;
       if(!Number.isFinite(playbackContext.audioRecoveryOrigin)&&Number.isFinite(video.currentTime))
@@ -934,15 +1038,30 @@ async function startPlayback(file, playbackContext = null) {
     };
     context.checkMoreVersions = () => {
       if(active!==context||context.recovering||!playbackContext)return;
-      if(context.lastRecoveryReason!=='audio'||!(playbackContext.recoveryRemaining>0)){context.browseAllVersions();return;}
+      if(!(playbackContext.recoveryRemaining>0) || ['preparing','rate-limited'].includes(playbackContext.recoveryState)){
+        context.browseAllVersions();return;
+      }
       playbackContext.recoveryAllowance=Math.max(1,new Set(playbackContext.recoveryTried||[]).size)+MORE_AUDIO_RECOVERY_ATTEMPTS;
-      void recover('audio');
+      void recover(context.lastRecoveryReason||'manual',null,{manual:true});
     };
     const checkAudio = () => {
-      if(active!==context||!context.ready||context.recovering||context.audioConfirmed||!playbackContext?.sourceInfo||!['movie','series'].includes(playbackContext?.current?.type))return;
+      if(active!==context||!context.ready||context.recovering||context.externalHandoff||!playbackContext?.sourceInfo)return;
       const state=context.audioCheck.sample(video,performance.now(),document.visibilityState==='visible'||playerIsPiP(context));
-      if(state==='missing'&&!context.audioFailureHandled)void recover('audio');
-      else if(state==='decoded'&&playbackContext&&Number.isFinite(playbackContext.audioRecoveryOrigin)){playbackContext.audioRecoveryOrigin=undefined;playbackContext.recoveryAllowance=undefined;}
+      if(state==='missing'&&!context.audioConfirmed&&!context.audioFailureHandled)void recover('audio');
+      if(state==='decoded'&&!context.audioFailureHandled){
+        if(!context.decodedReported){
+          context.decodedReported=true;
+          const track=currentAudioTrack(video,assessment);
+          setPlaybackHealth('Playing','Audio decoding observed'+(audioLanguage(track?.language)?' · '+audioLanguageName(track.language)+' track tag':'')+'.');
+        }
+        if(!video.paused&&!video.muted&&video.volume>0){
+          context.trustedPosition=video.currentTime;
+          if(!context.traktPlaying){context.traktPlaying=true;trakt.playing(context);}
+        }
+        if(Number.isFinite(playbackContext.audioRecoveryOrigin)){
+          playbackContext.audioRecoveryOrigin=undefined;playbackContext.recoveryAllowance=undefined;
+        }
+      }
     };
     const armBuffer = () => {
       if (!context.started || video.paused || video.ended || context.recovering) return;
@@ -956,27 +1075,62 @@ async function startPlayback(file, playbackContext = null) {
       let position = Number.isFinite(playbackContext?.recoveryPosition)?Math.max(0,playbackContext.recoveryPosition):playbackContext?.forceStartOver ? 0 : (local ? resumePosition(local) : (result.progress.position || remotePosition));
       const rewind = Number(playbackContext?.rewindOnResumeSeconds) || 0;
       if (rewind > 0 && position > 0) position = Math.max(0, position - rewind);
-      context.skipResumePosition=position;
+      context.skipResumePosition=position; context.progressAnchor=position;
+      const tracks=nativeAudioTracks(video);
+      const preferred=matchNativeTrack(assessment?.preferred,tracks);
+      if(preferred&&!preferred.enabled)selectNativeAudioTrack(tracks,preferred);
+      updateAudioTrackControl(context);
+      const selected = currentAudioTrack(video,assessment);
+      const language = audioLanguage(selected?.language);
       if (Number.isFinite(video.duration) && position > 0) video.currentTime = Math.min(position, Math.max(0, video.duration - .25));
       context.ready = true;updatePlayerModeActions();setPlaybackHealth('Ready',position>0?'Resume point loaded.':'Ready to play.');
-      if (playbackContext&&!context.partyGuest) { recordRecent(playbackContext, position, video.duration || 0); scheduleRecentRender(true); }
+      if (playbackContext&&!context.partyGuest&&!Number.isFinite(playbackContext.audioRecoveryOrigin)) {
+        recordRecent(playbackContext, position, video.duration || 0);scheduleRecentRender(true);
+      }
       text('player-message', position > 0 ? `Resuming ${formatResumeTime(position)}` : '');
       if(playbackContext?.resumeIntent)updateResumeOverlay('Resuming at '+formatResumeTime(position)+'…','Your saved position is loaded. Starting playback now.');
       else if(playbackContext?.startOverIntent)updateResumeOverlay('Starting from the beginning…','The video is ready. Starting playback now.');
       if(watchParty?.mediaReady(context))return;
+      if(!playbackContext?.explicitVersion&&!context.partyGuest&&
+          ((language&&language!=='en'&&selected?.report!=='english-confirmed')||selected?.report==='wrong-language')){
+        void recover('language');return;
+      }
       video.play().catch(error => { if (active === context && error.name === 'NotAllowedError') {clearTimeout(context.startupTimer);hideResumeOverlay();text('player-message', 'Tap play');} });
     });
-    listen('playing', () => { if (active === context) {
-      context.started = true; context.recovering = false; clearTimeout(context.startupTimer); hideResumeOverlay(); clearBuffer(); hidePauseCard(); void refreshWakeLockForPlayback(context); if(!context.sleepTimer)armSleepTimer(context); armStillWatchingTimer(); context.kidLastAt=Date.now();context.kidLastPosition=Number.isFinite(video.currentTime)?video.currentTime:0;if(!context.kidTimer)context.kidTimer=setInterval(()=>tickKidUsage(context),5000); setPlaybackHealth('Playing','Video is playing. Checking audio decoding…'); text('player-message', '');trakt.playing(context);checkAudio();
-      clearTimeout(context.healthyTimer);if(!context.partyGuest&&getSettings().autoLearnSources&&playbackContext?.sourceInfo&&!context.sourceLearned)context.healthyTimer=setTimeout(()=>{if(active===context&&!context.recovering&&!video.paused&&video.currentTime>5&&(context.audioConfirmed||context.audioCheck.state==='decoded')){rememberSourceSuccess(playbackContext.current,playbackContext.sourceInfo);context.sourceLearned=true;setHealthSource(context);}},15000);
-    } });
+    listen('play',()=>{
+      if(active===context&&(context.recovering||context.externalHandoff)){video.pause();}
+    });
+    listen('playing', () => {
+      if (active !== context || context.recovering || context.externalHandoff) return;
+      context.started = true;clearTimeout(context.startupTimer);hideResumeOverlay();clearBuffer();hidePauseCard();
+      void refreshWakeLockForPlayback(context);if(!context.sleepTimer)armSleepTimer(context);armStillWatchingTimer();
+      context.kidLastAt=Date.now();context.kidLastPosition=Number.isFinite(video.currentTime)?video.currentTime:0;
+      if(!context.kidTimer)context.kidTimer=setInterval(()=>tickKidUsage(context),5000);
+      setPlaybackHealth('Playing','Checking audio decoding…');
+      if(!context.exhausted)text('player-message','');
+      if(!playbackContext?.sourceInfo||!supportsAudioDecodeCounter(video)||watchParty?.isActive()){context.traktPlaying=true;trakt.playing(context);}
+      checkAudio();
+      clearTimeout(context.healthyTimer);
+      if(!context.partyGuest&&getSettings().autoLearnSources&&playbackContext?.sourceInfo&&!context.sourceLearned){
+        context.healthyTimer=setTimeout(()=>{
+          if(active!==context||context.recovering||context.externalHandoff||video.paused||video.muted||video.volume===0||
+              context.audioFailureHandled||context.audioCheck.state!=='decoded')return;
+          const track=currentAudioTrack(video,assessment);
+          recordTrackFeedback(playbackContext.current,playbackContext.sourceInfo,track,'decoded');
+          context.sourceLearned=true;setHealthSource(context);
+        },15000);
+      }
+    });
     listen('canplay',()=>{clearBuffer();updatePlayerModeActions();if(active===context&&context.started&&!video.paused)setPlaybackHealth('Playing','Stream is ready.');});
     listen('enterpictureinpicture',()=>{updatePlayerModeActions();void refreshWakeLockForPlayback(context);});
     listen('leavepictureinpicture',()=>{updatePlayerModeActions();void refreshWakeLockForPlayback(context);});
     listen('timeupdate', () => { if (active !== context || !context.ready) return;checkAudio();if(context.recovering||context.audioFailureHandled&&!context.audioConfirmed&&context.audioCheck.state!=='decoded')return; if (Math.abs(video.currentTime - context.lastTime) > .2) { context.lastTime = video.currentTime; clearBuffer(); } updateNextEpisodePrompt(context); if(video.paused)updatePauseCard(context); updateEpisodeSkip(context,true); });
     for(const name of ['seeking','seeked','pause','volumechange'])listen(name,checkAudio);
+    if(video.audioTracks?.addEventListener){
+      for(const event of ['addtrack','removetrack','change'])video.audioTracks.addEventListener(event,()=>updateAudioTrackControl(context),{signal:context.eventAbort.signal});
+    }
     listen('waiting', armBuffer); listen('stalled',()=>{setPlaybackHealth('Stalled','The browser reports that data stopped arriving.');armBuffer();});
-    listen('pause', () => { if(active===context)hideEpisodeSkip();if(active===context){tickKidUsage(context,true);trakt.paused(context);} if (active === context && !context.recovering) { clearTimeout(context.healthyTimer);releaseWakeLock(); if(!stillWatchingPromptActive&&!video.ended)clearStillWatchingTimer(); saveProgress(context); if(stillWatchingPromptActive){hidePauseCard();setPlaybackHealth('Still watching?','Tap Keep watching to continue.');}else if(!$('kid-limit-dialog').open){setPlaybackHealth('Paused','Playback is paused.');updatePauseCard(context);} } });
+    listen('pause', () => { if(active===context)hideEpisodeSkip();if(active===context){tickKidUsage(context,true);if(context.traktPlaying){context.traktPlaying=false;trakt.paused(context);}} if (active === context && !context.recovering) { clearTimeout(context.healthyTimer);releaseWakeLock(); if(!stillWatchingPromptActive&&!video.ended)clearStillWatchingTimer(); saveProgress(context); if(stillWatchingPromptActive){hidePauseCard();setPlaybackHealth('Still watching?','Tap Keep watching to continue.');}else if(!$('kid-limit-dialog').open){setPlaybackHealth('Paused','Playback is paused.');updatePauseCard(context);} } });
     listen('seeking', () => { if(active===context){context.skipSeekPosition=video.currentTime;hideEpisodeSkip();updatePlayerVersionActions();} });
     listen('seeked', () => {
       if(active!==context)return;
@@ -984,7 +1138,7 @@ async function startPlayback(file, playbackContext = null) {
       if(context.ready&&context.started)saveProgress(context);
     });
     listen('ended', async () => {
-      if (active !== context) return; hideEpisodeSkip();tickKidUsage(context,true);trakt.stopped(context,true); clearBuffer(); hidePauseCard(); void saveProgress(context);
+      if (active !== context || context.externalHandoff || context.recovering || context.audioFailureHandled) return; hideEpisodeSkip();tickKidUsage(context,true);trakt.stopped(context,true); clearBuffer(); hidePauseCard(); void saveProgress(context);
       context.nextEnded=true;markPlaybackCompleted(context);
       clearTimeout(context.healthyTimer);setPlaybackHealth('Finished','Playback completed.');await releaseWakeLock();
       if(active!==context)return;
@@ -995,13 +1149,13 @@ async function startPlayback(file, playbackContext = null) {
     listen('error', async () => {
       if (active !== context || context.diagnosing) return; hideEpisodeSkip();hideResumeOverlay(); context.diagnosing = true; clearBuffer();clearTimeout(context.startupTimer);
       setPlaybackHealth('Playback error','Diagnosing the failed stream…');const diagnosis = await diagnosePlaybackFailure(context.mediaUrl, video.error?.code);
-      if (active !== context || generation !== playGeneration) return;
+      if (active !== context || context.recovering || context.externalHandoff) return;
       if (diagnosis.kind !== 'cancelled') { await recover('error',diagnosis); return; }
       text('player-message', diagnosis.message, true);
     });
     context.timer=setInterval(()=>{if(active===context&&!video.paused)saveProgress(context);},10000);
     context.startupTimer=setTimeout(()=>{if(active===context&&!context.started){hideResumeOverlay();void recover('startup',{message:'This stream did not start within 25 seconds.'});}},INITIAL_MEDIA_TIMEOUT_MS);
-    video.src=context.mediaUrl;video.load();return true;
+    video.src=context.mediaUrl;video.load();updatePlayerVersionActions();return true;
   } catch (error) { if (generation===playGeneration) {hideResumeOverlay();} if (generation===playGeneration) {const message=error?.name==='TimeoutError'?'TorBox took too long to provide a playback link. Try again.':error.message;setPlaybackHealth('Could not start',message);text('player-message',message,true);} return false; }
 }
 $('play-next-now').addEventListener('click',()=>{if(active&&queuedNext(active))void openNextEpisode(active,{fromEnded:active.nextEnded===true||active.video?.ended===true});});
@@ -1011,29 +1165,59 @@ $('watch-credits').addEventListener('click',()=>{
   if(getSettings().autoNext)void ensureNextPrepared(context);
   text('player-message','Watching credits · the next episode will start when this one ends.');
 });
-async function rejectCurrentSource(){
-  if(watchParty?.isActive()){text('player-message','Leave the watch party before changing sources.',true);return;}
-  const context=active,playback=context?.playbackContext,source=playback?.sourceInfo;if(!context||!playback?.current||!source)return;
-  if(context.recovering)return;
-  const generation=playGeneration;
-  context.recovering=true;clearTimeout(context.healthyTimer);
-  playback.recoveryPosition=Number.isFinite(context.video.currentTime)?context.video.currentTime:0;
-  setSourceBad(playback.current,source,true);
-  setPlaybackHealth('Recovering','Source blocked on this device. Finding another source…');
-  await saveProgress(context);if(active!==context||generation!==playGeneration)return;
-  context.video.pause();const moved=await discoveryUI.recoverPlayback(playback,{signal:context.eventAbort.signal});
-  if(!moved&&active===context){context.recovering=false;setPlaybackHealth('Needs attention','No acceptable alternative source was found.');text('player-message','That source is now avoided, but no automatic alternative was available.',true);}
+function updateAudioTrackControl(context=active){
+  const row=$('player-audio-track-row'),select=$('player-audio-track');
+  if(active!==context)return;
+  const tracks=nativeAudioTracks(context?.video);
+  row.hidden=!tracks || tracks.length<2;
+  if(row.hidden)return;
+  const audio=context.playbackContext?.sourceInfo?.audioAssessment?.audio||[];
+  select.replaceChildren(...tracks.map((track,index)=>{
+    const option=document.createElement('option'),meta=audio.find(item=>matchNativeTrack(item,tracks)===track);
+    option.value=String(index);option.selected=track.enabled===true;
+    option.textContent=(meta?trackLabel(meta):audioLanguageName(track.language))+' · Track '+(index+1);
+    return option;
+  }));
 }
-$('health-sound-good').addEventListener('click',()=>{const p=active?.playbackContext;if(!p?.sourceInfo||active.recovering)return;active.audioConfirmed=true;if(!active.partyGuest){setAudioFeedback(p.current,p.sourceInfo,'good');rememberSourceSuccess(p.current,p.sourceInfo);active.sourceLearned=true;}setPlaybackHealth('Playing','Sound confirmed on this device.');});
-$('health-source-bad').addEventListener('click',()=>rejectCurrentSource());
-
-// This deliberate menu replaces the risky one-tap rejection controls. Manual
-// changes reuse cached-only preparation, exact episode checks and the same
-// video element/position. A failed search does not poison source memory.
+$('player-audio-track').addEventListener('change',()=>{
+  const context=active,tracks=nativeAudioTracks(context?.video),index=Number($('player-audio-track').value);
+  if(!context||context.recovering||context.externalHandoff||watchParty?.isActive()||!tracks?.[index])return;
+  const baseline=supportsAudioDecodeCounter(context.video)?context.video.webkitAudioDecodedByteCount:0;
+  if(!selectNativeAudioTrack(tracks,tracks[index])){
+    text('player-message','This browser did not accept the audio track change.',true);return;
+  }
+  context.audioCheck=new PlaybackAudioCheck({baseline,graceSeconds:12});
+  context.audioConfirmed=false;context.audioFailureHandled=false;context.sourceLearned=false;context.decodedReported=false;
+  text('player-message','Audio track changed. Checking decoding…');
+});
+function reportCurrentAudio(outcome){
+  closePlayerVersionMenu();
+  const context=active,playback=context?.playbackContext,source=playback?.sourceInfo;
+  if(!context||!source||context.recovering||context.externalHandoff||watchParty?.isActive())return;
+  if(outcome==='no-sound'&&(context.video.muted||context.video.volume===0)){
+    text('player-message','Unmute the video and check your device’s output before reporting no sound.',true);return;
+  }
+  const saved=!guestMode && recordTrackFeedback(playback.current,source,currentAudioTrack(context.video,source.audioAssessment),outcome);
+  if(saved)discoveryUI.invalidatePrepared();
+  if(outcome==='english-confirmed'){
+    context.audioConfirmed=true;context.audioFailureHandled=false;context.exhausted=false;
+    updatePlayerVersionActions();setPlaybackHealth('Playing','You confirmed English audio.');
+    text('player-message',saved?'English audio confirmed for this file on this device.':'English audio confirmed for this playback.');
+    return;
+  }
+  const trace=playback.recoveryTrace ||= [];
+  trace.push(['viewer-report',outcome]);if(trace.length>16)trace.shift();
+  void context.recoverPlayback(outcome==='wrong-language'?'language':'audio',null,{manual:true});
+}
+$('health-sound-good').addEventListener('click',()=>reportCurrentAudio('english-confirmed'));
+$('health-source-bad').addEventListener('click',()=>reportCurrentAudio('no-sound'));
+$('player-confirm-english').addEventListener('click',()=>reportCurrentAudio('english-confirmed'));
+$('player-report-sound').addEventListener('click',()=>reportCurrentAudio('no-sound'));
+$('player-report-language').addEventListener('click',()=>reportCurrentAudio('wrong-language'));
 $('player-version-toggle').addEventListener('click',()=>{
-  const context=active,menu=$('player-version-menu'),toggle=$('player-version-toggle');
-  if(!context?.playbackContext?.sourceInfo||context.recovering)return;
-  if(watchParty?.isActive()){text('player-message','Leave the watch party before choosing another version.',true);return;}
+  const menu=$('player-version-menu'),toggle=$('player-version-toggle');
+  if(!active||active.recovering)return;
+  updatePlayerVersionActions();updateAudioTrackControl(active);
   menu.hidden=!menu.hidden;toggle.setAttribute('aria-expanded',String(!menu.hidden));
 });
 document.addEventListener('pointerdown',event=>{
@@ -1045,40 +1229,210 @@ $('player').addEventListener('keydown',event=>{
     event.preventDefault();event.stopPropagation();closePlayerVersionMenu();
   }
 },true);
-async function changePlayerVersion(){
+$('player-new-version').addEventListener('click',()=>{
   closePlayerVersionMenu();
-  const context=active,playback=context?.playbackContext,source=playback?.sourceInfo;
-  if(!context||!playback?.current||!source||context.recovering)return;
-  if(watchParty?.isActive()){text('player-message','Leave the watch party before choosing another version.',true);return;}
-  if(!context.ready||context.video.readyState<1||context.video.seeking){
-    text('player-message','Finishing the current seek. Try New version once the video is ready.');
-    updatePlayerVersionActions();
-    return;
-  }
-  const avoid=$('player-version-avoid').checked;
-  const wasPlaying=!context.video.paused&&!context.video.ended;
-  context.recovering=true;
-  playback.recoveryPosition=Number.isFinite(context.video.currentTime)?Math.max(0,context.video.currentTime):0;
-  playback.forceStartOver=false;playback.rewindOnResumeSeconds=0;
-  clearTimeout(context.healthyTimer);hidePauseCard();
-  void saveProgress(context);
-  context.video.pause();
-  updatePlayerVersionActions();
-  setPlaybackHealth('Changing version','Checking a different cached source…');
-  text('player-message','Finding another cached version. Your playback position is saved.');
-  const moved=await discoveryUI.recoverPlayback(playback,{signal:context.eventAbort.signal,manual:true});
-  if(moved){if(avoid)setSourceBad(playback.current,source,true);return;}
-  if(active!==context)return;
-  context.recovering=false;updatePlayerVersionActions();
-  const remaining=Math.max(0,Number(playback.recoveryRemaining)||0);
-  const limited=playback.recoveryError==='SLOW_DOWN';
-  const notice=limited?'TorBox is limiting version checks. Try again shortly.':remaining>0?'Other cached versions may still be available. Tap New version again to keep checking.':'No other cached version could be opened.';
-  setPlaybackHealth('Current version retained',notice);
-  text('player-message',notice+' The original version was not blocked.',true);
-  if(wasPlaying)context.video.play().catch(()=>text('player-message',notice+' Tap play to continue.',true));
-}
-$('player-new-version').addEventListener('click',()=>{void changePlayerVersion();});
+  if(!active?.ready||active.video.seeking||watchParty?.isActive())return;
+  void active.recoverPlayback?.('manual',null,{manual:true});
+});
 $('player-browse-versions').addEventListener('click',()=>{closePlayerVersionMenu();active?.browseAllVersions?.();});
+$('player-cancel-recovery').addEventListener('click',()=>active?.recoveryAbort?.abort());
+let externalLink = null, externalRequest = null, externalContext = null, externalPending = getExternalPending();
+let launchTimer, externalReturnDismissed = false;
+const androidPlayback = /Android/i.test(navigator.userAgent || '');
+function clearExternalLink(){
+  externalLink=null;
+  clearTimeout(launchTimer);
+  for(const id of ['external-vlc','external-chooser']){
+    $(id).removeAttribute('href');$(id).hidden=true;
+  }
+  $('external-copy').disabled=true;
+  $('external-copy-value').value='';$('external-copy-field').hidden=true;
+}
+async function openExternalPlayback(context=active){
+  closePlayerVersionMenu();
+  if(!canPlayExternally(context)||active!==context)return;
+  const dialog=$('external-playback-dialog');
+  externalRequest?.abort();externalRequest=new AbortController();
+  const signal=AbortSignal.any([externalRequest.signal,context.eventAbort.signal,AbortSignal.timeout(22000)]);
+  externalContext=context;
+  clearExternalLink();$('external-renew').hidden=true;
+  $('external-file').textContent=context.file.title;
+  const seconds=context.playbackContext?.audioRecoveryOrigin ?? Number(context.video.currentTime);
+  $('external-time').textContent='Saved time '+formatResumeTime(Math.max(0,seconds||0))+'. Seek to this time in your player.';
+  text('external-status','Getting a private link for this exact file…');
+  if(!dialog.open)dialog.showModal();
+  try{
+    const result=await api('/api/playback',{
+      method:'POST',signal,data:{viewer:context.viewer,videoId:context.file.id,external:true,
+        ...(context.file.asset&&{expectedAsset:context.file.asset})}
+    });
+    if(signal.aborted||active!==context||!dialog.open||!canPlayExternally(context))return;
+    if(result.external!==true||result.fileId!==context.file.id||!Number.isFinite(result.expiresAt)||result.expiresAt<=Date.now())throw new Error('The external ticket did not match the current version.');
+    externalLink={...externalPlaybackLinks(result.mediaUrl,API_ORIGIN),expiresAt:result.expiresAt};
+    if(androidPlayback){
+      $('external-vlc').href=externalLink.vlc;$('external-vlc').hidden=false;
+      $('external-chooser').href=externalLink.chooser;$('external-chooser').hidden=false;
+    }
+    $('external-copy').disabled=false;
+    text('external-status',androidPlayback?'Choose an installed player. If it does not open, copy the link and paste it into the player.':'Copy the stream link and open it with your player’s network stream command.');
+  }catch{
+    if (dialog.open && externalContext===context && !externalRequest?.signal.aborted) {
+      text('external-status','A link could not be created. Get a fresh link to try again.',true);$('external-renew').hidden=false;
+    }
+  }
+}
+function getValidExternalLink(){
+  if(active!==externalContext||!canPlayExternally(externalContext)||!externalLink)return null;
+  if(Date.now()<externalLink.expiresAt)return externalLink;
+  clearExternalLink();$('external-renew').hidden=false;
+  text('external-status','This link has expired. Get a fresh link for this file.',true);
+  return null;
+}
+function beginExternalHandoff(){
+  const context=externalContext;
+  if(!context||active!==context||!canPlayExternally(context))return;
+  const position=Math.max(0,(context.playbackContext?.audioRecoveryOrigin ?? Number(context.video.currentTime)) || 0);
+  context.externalHandoff=true;context.externalPosition=position;
+  resetNextEpisodeState(context);clearTimeout(context.healthyTimer);
+  clearStillWatchingTimer();hideStillWatchingPrompt();hidePauseCard();
+  context.video.pause();void saveProgress(context,true,position);
+  externalReturnDismissed=false;
+  externalPending=saveExternalPending({context:context.playbackContext,viewer:context.viewer,position,
+    duration:Number(context.video.duration)||0,startedAt:Date.now()});
+  $('external-time').textContent='Saved time '+formatResumeTime(position)+'. Seek to this time in your player.';
+  text('player-message','Browser playback paused at '+formatResumeTime(position)+'.');
+  updatePlayerVersionActions();
+}
+for(const id of ['player-external','player-external-fallback'])$(id).addEventListener('click',()=>void openExternalPlayback());
+$('external-renew').addEventListener('click',()=>void openExternalPlayback(externalContext));
+$('close-external-playback').addEventListener('click',()=>$('external-playback-dialog').close());
+$('external-playback-dialog').addEventListener('close',()=>{
+  externalRequest?.abort();externalRequest=null;clearExternalLink();
+  if(externalContext?.externalHandoff&&document.visibilityState==='visible'&&!externalPending?.hidden){
+    externalContext.externalHandoff=false;
+    updatePlayerVersionActions();
+  }
+  externalContext=null;
+});
+for(const id of ['external-vlc','external-chooser'])$(id).addEventListener('click',event=>{
+  if(!event.isTrusted||!getValidExternalLink()){event.preventDefault();return;}
+  beginExternalHandoff();
+  clearTimeout(launchTimer);
+  launchTimer=setTimeout(()=>{
+    if(document.visibilityState==='visible'&&$('external-playback-dialog').open)
+      text('external-status','If no app opened, copy the link and use Open network stream in your player.');
+  },1400);
+});
+$('external-copy').addEventListener('click',async()=>{
+  const link=getValidExternalLink();
+  if(!link)return;
+  try{
+    await navigator.clipboard.writeText(link.ticket);
+    beginExternalHandoff();
+    text('external-status','Stream link copied. Paste it into your video player.');
+  }catch{
+    if(getValidExternalLink()!==link)return;
+    beginExternalHandoff();
+    $('external-copy-field').hidden=false;$('external-copy-value').value=link.ticket;$('external-copy-value').select();
+    text('external-status','Copy the selected stream link.');
+  }
+});
+
+function maybeOfferExternalProgress(force=false){
+  const row=externalPending;
+  if(!row||(!row.hidden&&force!==true)||externalReturnDismissed||row.viewer!==viewer||guestMode||kidEnabled()||watchParty?.isActive()||
+      !sessionToken||document.visibilityState!=='visible'||$('external-return-dialog').open)return;
+  if(Date.now()-row.startedAt>24*3600000)return;
+  if($('external-playback-dialog').open)$('external-playback-dialog').close();
+  $('external-return-label').textContent=[row.context.title,row.context.episodeName,'Saved at '+formatResumeTime(row.position)].filter(Boolean).join(' · ');
+  $('external-return-time').value=formatResumeTime(row.position);
+  text('external-return-status','');
+  $('external-return-dialog').showModal();
+}
+function finishExternalProgress(action){
+  const row=externalPending;
+  if(!row||row.viewer!==viewer||guestMode||kidEnabled()||watchParty?.isActive())return;
+  const position=action==='position'?parseExternalPosition($('external-return-time').value):row.position;
+  if(position===null||(row.duration>0&&position>Math.ceil(row.duration))){
+    text('external-return-status','Enter a valid time within this episode.',true);return;
+  }
+  const complete=action==='completed';
+  if(action!=='keep'){
+    const compatible=active?.viewer===viewer&&active?.externalHandoff&&
+      JSON.stringify(active.playbackContext?.current&&[active.playbackContext.current.id,active.playbackContext.current.season,active.playbackContext.current.episode])===
+      JSON.stringify([row.context.current.id,row.context.current.season,row.context.current.episode]);
+    if(compatible){
+      if(complete)active.completedRecorded=true;
+      if(!complete&&active.ready)active.video.currentTime=Math.min(position,Math.max(0,active.video.duration-.1));
+      void saveProgress(active,true,complete?row.duration||position:position);
+    }else recordRecent(row.context,complete?row.duration||position:position,row.duration,{completed:complete});
+    scheduleRecentRender(true);
+  }
+  if(active?.externalHandoff){active.externalHandoff=false;active.externalPosition=null;updatePlayerVersionActions();}
+  externalPending=saveExternalPending(null);externalReturnDismissed=true;
+  $('external-return-dialog').close();
+}
+$('external-return-form').addEventListener('submit',event=>{event.preventDefault();finishExternalProgress('position');});
+$('external-return-complete').addEventListener('click',()=>finishExternalProgress('completed'));
+$('external-return-keep').addEventListener('click',()=>finishExternalProgress('keep'));
+$('close-external-return').addEventListener('click',()=>finishExternalProgress('keep'));
+$('external-return-dialog').addEventListener('cancel',event=>{event.preventDefault();finishExternalProgress('keep');});
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='hidden'&&externalPending&&externalPending.viewer===viewer){
+    externalPending=saveExternalPending({...externalPending,hidden:true});
+  }else maybeOfferExternalProgress();
+});
+window.addEventListener('focus',maybeOfferExternalProgress);
+window.addEventListener('pageshow',maybeOfferExternalProgress);
+$('player-return-external').addEventListener('click',()=>{closePlayerVersionMenu();maybeOfferExternalProgress(true);});
+
+function openAudioDiagnostic(){
+  closePlayerVersionMenu();if(!active)return;
+  $('audio-check-conversion').hidden=!canPlayExternally(active);
+  $('audio-diagnostic-value').hidden=true;$('audio-diagnostic-value').textContent='';
+  text('audio-diagnostic-status','');
+  if(!$('audio-diagnostic-dialog').open)$('audio-diagnostic-dialog').showModal();
+}
+for(const id of ['player-open-diagnostic','player-diagnostic-fallback'])$(id).addEventListener('click',openAudioDiagnostic);
+$('close-audio-diagnostic').addEventListener('click',()=>$('audio-diagnostic-dialog').close());
+$('audio-copy-diagnostic').addEventListener('click',async()=>{
+  const context=active;if(!context)return;
+  const platform=(navigator.userAgent||'').match(/Android|iPhone|iPad|Windows|Macintosh|Linux/)?.[0]||'unknown';
+  const browser=(navigator.userAgent||'').match(/(?:Chrome|Firefox|Version|SamsungBrowser|Edg)\/\d+/)?.[0]||'unknown';
+  const value=JSON.stringify(playbackAudioDiagnostic({context,platform:platform+' '+browser,
+    build:new URL(import.meta.url).searchParams.get('v')||'unknown',recovery:context.playbackContext?.recoveryTrace||[]}),null,2);
+  try{await navigator.clipboard.writeText(value);text('audio-diagnostic-status','Playback details copied.');}
+  catch{$('audio-diagnostic-value').textContent=value;$('audio-diagnostic-value').hidden=false;text('audio-diagnostic-status','Select and copy the playback details below.');}
+});
+$('audio-test-tone').addEventListener('click',async()=>{
+  const Audio=globalThis.AudioContext||globalThis.webkitAudioContext;
+  if(!Audio){text('audio-diagnostic-status','A test tone is unavailable in this browser.',true);return;}
+  let output;
+  try{
+    output=new Audio();
+    await output.resume();
+    const tone=output.createOscillator(),gain=output.createGain(),now=output.currentTime;
+    tone.frequency.value=660;gain.gain.setValueAtTime(.001,now);gain.gain.exponentialRampToValueAtTime(.12,now+.04);
+    gain.gain.exponentialRampToValueAtTime(.001,now+.55);
+    tone.connect(gain).connect(output.destination);tone.onended=()=>void output.close().catch(()=>{});
+    tone.start(now);tone.stop(now+.56);text('audio-diagnostic-status','Test tone sent to your current output.');
+  }catch{void output?.close().catch(()=>{});text('audio-diagnostic-status','The browser could not play the test tone.',true);}
+});
+$('audio-check-conversion').addEventListener('click',async()=>{
+  const context=active,control=$('audio-check-conversion');
+  if(!canPlayExternally(context))return;
+  control.disabled=true;text('audio-diagnostic-status','Checking the signed-in TorBox account…');
+  try{
+    const result=await api('/api/playback/conversion-status',{method:'POST',data:{videoId:context.file.id},
+      signal:AbortSignal.any([context.eventAbort.signal,AbortSignal.timeout(16000)])});
+    if(active!==context||!$('audio-diagnostic-dialog').open)return;
+    const labels={'plan-ineligible':'Your current TorBox plan does not include Create Stream.',
+      'stream-created':'TorBox accepted Create Stream for this file. Browser playback of that converted stream has not been verified.',
+      unknown:'TorBox conversion eligibility could not be verified.'};
+    text('audio-diagnostic-status',labels[result.state]||labels.unknown);
+  }catch{if(active===context)text('audio-diagnostic-status','TorBox conversion eligibility could not be checked. Try again later.',true);}
+  finally{control.disabled=false;}
+});
 $('keep-watching').addEventListener('click',()=>{
   if(!active)return;
   const block=canStartKidPlayback(viewer,active.playbackContext);if(!block.allowed){hideStillWatchingPrompt();showKidLimit(block);return;}
@@ -1155,7 +1509,11 @@ playerMediaShell().addEventListener('pointerdown',event=>{
 if(screen.orientation?.addEventListener)screen.orientation.addEventListener('change',noteOrientationChange);
 window.addEventListener('orientationchange',noteOrientationChange);
 $('close-player').addEventListener('click', () => $('player').close());
-$('player').addEventListener('close', () => {closePlayerVersionMenu();void stopPlayback();});
+$('player').addEventListener('close', () => {
+  closePlayerVersionMenu();
+  for(const id of ['external-playback-dialog','audio-diagnostic-dialog'])if($(id).open)$(id).close();
+  void stopPlayback();
+});
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { tickKidUsage(active,true);saveProgress(active, true); if(!playerIsPiP(active))releaseWakeLock();else void refreshWakeLockForPlayback(active); } else if(active&&!active.video.paused){active.kidLastAt=Date.now();active.kidLastPosition=Number.isFinite(active.video.currentTime)?active.video.currentTime:0;void refreshWakeLockForPlayback(active);} });
 document.addEventListener('keydown',event=>{
   if(!$('player').open||!active||!getSettings().keyboardShortcuts||event.altKey||event.ctrlKey||event.metaKey)return;

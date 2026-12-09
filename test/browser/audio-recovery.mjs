@@ -189,16 +189,16 @@ test('cross-origin EAC3 video automatically recovers to cached AAC decoding and 
   assert.ok(silent.videoFrames > 0); assert.equal(silent.audioBytes, 0); assert.equal(silent.error, null);
   await page.waitForFunction(() => { const video = document.querySelector('#video-slot video'); return video?.webkitAudioDecodedByteCount > 0 && document.querySelector('#playing-title').textContent.includes('AAC'); });
   const recovered = await state(page); observations.push({ recovered });
-  assert.equal(fixture.control.playbackCalls, 2); assert.ok(recovered.time >= 4.5, 'switch must keep the elapsed position'); assert.ok(recovered.audioBytes > 0);
+  assert.equal(fixture.control.playbackCalls, 2); assert.ok(recovered.time < 1.5, 'silent probing must preserve the initial playback position'); assert.ok(recovered.audioBytes > 0);
   const old = recovered.memory.titles['series:tt1234567']?.sources['a'.repeat(40)];
   assert.equal(old?.successes || 0, 0, 'silent video must not become a learned success');
 });
 
 test('audio exhaustion pauses silent video and leaves a visible recovery action without a retry loop', async t => {
   const { page, fixture, observations } = await setup(t, { alternative: false });
-  await page.waitForFunction(() => { const video = document.querySelector('#video-slot video'); return video?.paused && /This version plays without sound in this browser\. No more cached versions remain\./.test(document.querySelector('#player-message').textContent); });
+  await page.waitForFunction(() => { const video = document.querySelector('#video-slot video'); return video?.paused && /No sound decoded for this version\. No further automatic choices qualified/.test(document.querySelector('#player-message').textContent); });
   assert.equal(await page.locator('#player-more-versions').isVisible(), true, 'exhaustion must offer a path beyond cached copies');
-  assert.equal(await page.locator('#player-more-versions').textContent(), 'Find other versions');
+  assert.equal(await page.locator('#player-more-versions').textContent(), 'Find more versions');
   await page.locator('#player-more-versions').click();
   await page.locator('#source-dialog').waitFor({state:'visible'});
   await page.getByRole('button',{name:'Refresh results'}).waitFor({state:'visible'});

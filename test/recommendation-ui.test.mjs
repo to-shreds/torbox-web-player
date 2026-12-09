@@ -113,9 +113,9 @@ test('automatic cached checks share one total timeout budget',async()=>{
 });
 test('automatic playback stays bounded and never opens the technical source picker',async()=>{
   const source=await readFile(new URL('../public/discover.js',import.meta.url),'utf8');
-  assert.ok(source.includes('unattended:true,waitForPreparation:false,onlyCached:true'));
+  assert.ok(source.includes('unattended:true,onlyCached:true,waitForPreparation:false'));
   assert.ok(source.includes('AbortSignal.timeout(waitForPreparation?preparationTimeoutMs:initialTimeoutMs)'));
-  assert.ok(source.includes('unattended?selectAutomaticVideoFile(result.files,source.deviceVideoSupport):result.files[0]'));
+  assert.ok(source.includes('const selected = await chooseFile(result.files, boundedSignal)'));
   assert.ok(!source.includes("if(e?.code==='NO_CACHED_BROWSER_SOURCE')await openOptions(meta,target,episodeName)"));
   const automatic=source.split('  async function quickPlay(')[1]?.split('  async function ')[0];
   const recovery=source.split('  async function recoverPlayback(')[1]?.split('  async function ')[0];

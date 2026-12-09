@@ -62,7 +62,10 @@ async function fixtureFor(t, { mismatch = false } = {}) {
     env: { AUTH_MODE: 'api-key', PUBLIC_ORIGIN: origin, FRONTEND_ORIGINS: origin },
     providerFactory: key => new TorBox({ key, fetchFn: upstream }),
     discoveryFetch: upstream,
-    mediaFetch: async () => { control.mediaFetches++; throw new Error('Video relaying is forbidden in this fixture'); },
+    mediaProbeFetch: async (_url, options) => {
+      assert.match(options.headers.Range, /^bytes=\d+-\d+$/);
+      return new Response(null,{status:404});
+    },
     sourceLookupService: { lookup: async () => ({ sources: [{ hash, title: filename, filename, resolution: '720p', videoCodec: 'H264', audioCodecs: ['AAC'], size: media.length, provider: 'Synthetic fixture' }] }) }
   });
   const handler = app.server.listeners('request')[0]; app.server.removeAllListeners('request');

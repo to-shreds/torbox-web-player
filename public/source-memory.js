@@ -99,4 +99,64 @@ export function resetNegativeAudioFeedback(store=storage()){
   }catch{return 0;}
 }
 export function setSourceBad(target,source,bad=true,store=storage()){return updateSource(target,source,{bad:bad===true},store);}
-export function clearSourceMemory(store=storage()){audioDecodeFailures.clear();try{store?.removeItem(KEY);return true;}catch{return false;}}
+export function clearSourceMemory(store=storage()){audioDecodeFailures.clear();try{store?.removeItem(KEY);store?.removeItem(TRACK_KEY);return true;}catch{return false;}}
+
+const TRACK_KEY = 'torbox-file-track-feedback-v1';
+const TRACK_OUTCOMES = new Set(['no-sound', 'wrong-language', 'english-confirmed', 'decoded']);
+const DAY = 86400000;
+
+function devicePlaybackClass() {
+  const ua = globalThis.navigator?.userAgent || '';
+  const match = /(?:EdgA?|EdgiOS|Firefox|FxiOS|CriOS|SamsungBrowser|Chrome|Version)\/\d+/.exec(ua);
+  const platform = /Android|iPhone|iPad|Windows|Macintosh|Linux/.exec(ua)?.[0] || 'unknown';
+  return platform + ':' + (match?.[0] || 'unknown');
+}
+function trackFeedbackData(store, now) {
+  try {
+    const rows = JSON.parse(store?.getItem(TRACK_KEY) || '[]');
+    return Array.isArray(rows) ? rows.filter(row => row && row.until > now && TRACK_OUTCOMES.has(row.outcome)) : [];
+  } catch { return []; }
+}
+function trackAsset(source) {
+  return /^[a-f0-9]{64}$/.test(source?.asset || '') ? source.asset : '';
+}
+function trackKey(track) {
+  const id = String(track?.id ?? track ?? '');
+  return /^(?:[0-9]{1,16}|native-[0-9]{1,2})$/.test(id) ? id : '';
+}
+function releaseFamily(source, track) {
+  const group = releaseGroup({ filename: source?.sourceFilename || source?.filename, title: source?.title });
+  const container = source?.audioAssessment?.container || source?.container;
+  const codec = track?.codec || source?.audioCodecs?.[0];
+  return group && codec && container ? [group, container, codec, source.resolution || source.quality || ''].join(':').toLowerCase() : '';
+}
+export function exactTrackFeedback(source, store = storage(), { now = Date.now(), device = devicePlaybackClass() } = {}) {
+  const asset = trackAsset(source);
+  if (!asset) return () => '';
+  const rows = trackFeedbackData(store, now).filter(row => row.asset === asset && row.device === device);
+  return track => rows.find(row => row.track === trackKey(track))?.outcome || rows.find(row => row.track === '')?.outcome || '';
+}
+export function recordTrackFeedback(target, source, track, outcome, store = storage(), { now = Date.now(), device = devicePlaybackClass() } = {}) {
+  const asset = trackAsset(source), title = titleKey(target), id = trackKey(track);
+  if (!store || !asset || !title || (outcome !== 'clear' && !TRACK_OUTCOMES.has(outcome))) return false;
+  let rows = trackFeedbackData(store, now);
+  const previous = rows.find(row => row.asset === asset && row.device === device && row.track === id);
+  // Decoder telemetry never overwrites an explicit report or confirmation.
+  if (outcome === 'decoded' && previous?.outcome && previous.outcome !== 'decoded') return false;
+  rows = rows.filter(row => row.asset !== asset || row.device !== device || (outcome !== 'clear' && row.track !== id));
+  if (outcome !== 'clear') {
+    const family = outcome === 'english-confirmed' || (outcome === 'decoded' && track?.languageCode === 'en') ? releaseFamily(source, track) : '';
+    rows.unshift({ title, asset, track: id, device, outcome, family, until: now + (family ? 60 : outcome === 'decoded' ? 7 : 14) * DAY });
+  }
+  try { store.setItem(TRACK_KEY, JSON.stringify(rows.slice(0, 300))); return true; }
+  catch { return false; }
+}
+export function applyTrackMemory(target, sources, store = storage(), { now = Date.now(), device = devicePlaybackClass() } = {}) {
+  const rows = trackFeedbackData(store, now).filter(row => row.title === titleKey(target) && row.device === device);
+  const families = new Set(rows.map(row => row.family).filter(Boolean));
+  return sources.map(source => {
+    const exact = rows.filter(row => row.asset === trackAsset(source));
+    const exactFeedback = exact.find(row => !row.track)?.outcome || '';
+    return { ...source, exactFeedback, familyAudio: families.has(releaseFamily(source)), exactAudio: exact.some(row => row.outcome === 'english-confirmed' || row.outcome === 'decoded') };
+  });
+}
