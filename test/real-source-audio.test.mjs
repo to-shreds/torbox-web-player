@@ -50,7 +50,7 @@ test('release-tagged dubs never enter automatic playback, while episode titles n
   assert.equal(sourceLanguagePreference({ filename: 'family.guy.s20e01.german.dl.1080p.web.h264-wayne.mkv' }), 0);
   assert.equal(sourceLanguagePreference({ filename: 'Family.Guy.S06E07.German.Guy.720p.HDTV.x264.mkv' }), 2);
   assert.equal(sourceLanguagePreference({ filename: 'The.Italian.Job.2003.1080p.BluRay.x264.mp4' }), 2);
-  assert.equal(sourceLanguagePreference({ filename: 'I.Griffin.S03E05.WEBMux.1080p.x264.iTA.ENG.AAC.mkv' }), 2);
+  assert.equal(sourceLanguagePreference({ filename: 'I.Griffin.S03E05.WEBMux.1080p.x264.iTA.ENG.AAC.mkv' }), 3);
 });
 
 test('after a silent version, recovery offers untagged cached versions for live sound checks', () => {

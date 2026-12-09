@@ -14,7 +14,7 @@ test('resume actions use a prominent activity overlay until playback begins', as
   assert.ok(html.includes('id="resume-overlay-detail"'));
   assert.ok(app.includes('function showResumeOverlay('));
   assert.ok(app.includes('function hideResumeOverlay('));
-  assert.ok(app.includes('hideResumeOverlay(); clearBuffer();'));
+  assert.ok(app.includes('hideResumeOverlay();clearBuffer();'));
   assert.ok(app.includes("updateResumeOverlay('Resuming at '+formatResumeTime(position)+'…'"));
   assert.ok(discover.includes("resumeActivity?.show?.(startOver?'Starting '+entry.title+' over…':'Resuming '+entry.title+'…'"));
   assert.ok(discover.includes('context.resumeIntent=!startOver;context.startOverIntent=startOver'));
